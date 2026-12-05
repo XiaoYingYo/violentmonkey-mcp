@@ -41,19 +41,21 @@ A small WebSocket client (browser `WebSocket`, no Node dependencies) that perfor
 
 1. The server starts, generates a random token (32 bytes, base64url) unless one is supplied, and binds to `127.0.0.1:<port>`.
 2. The agent calls `vm_status`, which reports `connected: false` plus `connectUrl`.
-3. The user opens `https://violentmonkey.github.io/mcp_connect.html?port=…&token=…`.
+3. The user opens `https://violentmonkey.github.io/mcp_connect.html?port=…&token=…`, with `&persistent=1` appended when the server runs with `--pair-file`.
    - The extension intercepts this navigation and redirects to its own authorization page, showing the port and requested tool set.
    - That page is a static, harmless stub if the extension is not installed.
-4. On approval the extension opens `ws://127.0.0.1:<port>/ws` and sends `hello` with the token.
-5. The server verifies the token and `Origin`, replies `ready` with the list of exposed tools, and from then on forwards tool calls.
+4. On approval the extension opens `ws://127.0.0.1:<port>/ws` and pairs: server and extension each prove knowledge of the token with an HMAC challenge-response, the server first, and the extension hands over a fresh random pairing key. See [protocol.md](protocol.md#handshake).
+5. The server verifies the proof and `Origin`, replies `ready` with the list of exposed tools, and from then on forwards tool calls. Reconnects resume with the pairing key instead of the token.
 6. On disconnect, pending calls are rejected and tools report 503 until the extension returns.
+
+If the extension speaks a protocol version the server does not support, the server closes with 4004 and reports a version mismatch in `vm_status.lastError`, which tells the user which side to update. See [protocol.md](protocol.md#versioning).
 
 ## Single connection
 
 At most one extension connection is active.
 
-- A new connection with a **valid token** while one is already open **replaces** the old one (the old socket is closed with code 4001, "replaced"). This is necessary because MV3 service workers die and reconnect, and the server may not have noticed the old socket is dead yet.
-- A connection with an invalid token is rejected (close code 4003) and does not affect the active one.
+- A new connection that **authenticates** (with the token or the current pairing key) while one is already open **replaces** the old one (the old socket is closed with code 4001, "replaced"). This is necessary because MV3 service workers die and reconnect, and the server may not have noticed the old socket is dead yet.
+- A connection that fails to authenticate is rejected (close code 4003 or 4005) and does not affect the active one.
 
 ## Capabilities
 
@@ -88,7 +90,7 @@ Error codes: `503` not connected / disconnected during call, `504` timeout, `502
 
 - The client sends `ping` every 20 s; the server answers `pong`. Either side closes the socket after 60 s of silence.
 - The 20 s interval also keeps an MV3 service worker alive while connected.
-- Client reconnect: exponential backoff from 1 s to 30 s. It stops on close codes 4003 (bad token) and 4002 (user disconnected).
+- Client reconnect: exponential backoff from 1 s to 30 s. It stops on the protocol's close codes (4000-4006), including 4002 (user disconnected), 4005 (pairing invalid) and 4006 (the server failed to authenticate). A server shutting down closes with 1001, so the client keeps retrying and resumes with the next server if it kept the pairing. The client gives up after 5 minutes without a connection (`reconnect.giveUpAfterMs`) and keeps its pairing key; the extension resumes with it on its next start.
 
 ## Why not let the extension register arbitrary tools?
 
@@ -97,6 +99,6 @@ Tool descriptions are injected into the agent's context. If the extension (or an
 ## Non-goals (for now)
 
 - Multiple simultaneous extensions/browsers.
-- Persisting tokens or auto-reconnect across server restarts (a restarted stdio server gets a new token by design; use a fixed token with the HTTP transport if you need this).
+- Persisting pairings by default. Reconnecting after a server restart needs `--pair-file`; without it a restarted server forgets the pairing and the user approves again.
 - Capturing `console`, DOM state or network traffic. The agent sees only what a script emits through `GM_log`, so the extension never gains read access to pages the user did not grant. See [contract.md](contract.md#observation-boundary).
 - Evaluating code in a page (`tab_eval`) or querying its DOM. Userscripts are not driven from outside; agents that need to operate a page should use an extension built for that.

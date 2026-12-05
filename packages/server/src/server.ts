@@ -5,6 +5,7 @@ import { serve } from '@hono/node-server';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createBridge } from './bridge';
 import { createMcpServer } from './mcp';
+import { loadPairingKey, preparePairFile, savePairingKey } from './pairing';
 import { Session } from './session';
 
 export interface StartOptions {
@@ -15,6 +16,11 @@ export interface StartOptions {
   readonly?: boolean;
   allowNoOrigin?: boolean;
   callTimeoutMs?: number;
+  /**
+   * Persist the extension's pairing key in this file (mode 0600) so it can reconnect after a
+   * server restart without approving again. Off by default: the key is then kept in memory.
+   */
+  pairFile?: string;
 }
 
 export interface RunningServer {
@@ -35,11 +41,29 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   const transport = options.transport ?? 'stdio';
   const token = options.token ?? randomBytes(32).toString('base64url');
   const version = readVersion();
-  // TODO: the connect URL moves to /mcp_connect/ in the next minor release.
-  const connectUrl = `https://violentmonkey.github.io/mcp_connect.html?port=${options.port}&token=${token}`;
+  // TODO: the connect URL moves to /mcp_connect/ in 0.4.0.
+  // `persistent=1` is a display hint for the approval page; the extension acts on `persistent`
+  // in the authenticated `challenge`.
+  const connectUrl =
+    `https://violentmonkey.github.io/mcp_connect.html?port=${options.port}&token=${token}` +
+    (options.pairFile ? '&persistent=1' : '');
 
+  const { pairFile } = options;
+  if (pairFile) preparePairFile(pairFile);
   const session = new Session({
     token,
+    pairingKey: pairFile ? loadPairingKey(pairFile) : undefined,
+    persistent: !!pairFile,
+    savePairingKey: pairFile
+      ? (key) => {
+          try {
+            savePairingKey(pairFile, key);
+          } catch (e) {
+            process.stderr.write(`Cannot write pair file ${pairFile}: ${(e as Error).message}\n`);
+            throw e;
+          }
+        }
+      : undefined,
     server: { name: '@violentmonkey/mcp', version },
     readonly: options.readonly,
     callTimeoutMs: options.callTimeoutMs,

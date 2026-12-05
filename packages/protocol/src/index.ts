@@ -6,9 +6,12 @@ export type {
   ToolOutput,
 } from './tools';
 export type {
+  AuthMessage,
   CallMessage,
+  ChallengeMessage,
   ClientMessage,
   HelloMessage,
+  HelloV1Message,
   ReadyMessage,
   ResultMessage,
   ServerMessage,

@@ -12,7 +12,7 @@ Violentmonkey runs inside the browser and cannot listen on a port, so a small lo
 ```
 
 - The **agent** speaks MCP to the server.
-- The **extension** connects to the server over a WebSocket, authenticated with a one-time token.
+- The **extension** connects to the server over a WebSocket. Both sides authenticate each other: the first connection proves knowledge of a one-time token, and reconnects use a random pairing key the extension generates.
 - The server owns the list of tools and their schemas. Agent tool calls are forwarded to the extension and the results are returned.
 
 ## Prerequisites
@@ -67,6 +67,8 @@ npx @violentmonkey/mcp [options]
   -p, --port <number>        Port for the extension (and HTTP transport). Default: 5678
       --host <host>          Bind address. Default: 127.0.0.1
       --token <string>       Use a fixed token instead of generating one. Env: VM_MCP_TOKEN
+      --pair-file <path>     Remember the approved extension in this file (mode 0600), so it
+                             reconnects after a server restart without approving again
       --readonly             Only expose read-only tools (no write, enable or delete)
       --transport <type>     MCP transport: "stdio" (default) or "http"
 ```
@@ -81,6 +83,16 @@ npx @violentmonkey/mcp [options]
 VM_MCP_TOKEN=secret npx @violentmonkey/mcp -p 5678 --transport http
 claude mcp add --transport http violentmonkey http://127.0.0.1:5678/mcp --header "Authorization: Bearer secret"
 ```
+
+### Remembering the connection
+
+By default the server keeps the extension's pairing key in memory only, so after a server restart you open the connect URL and approve again. To skip that, give the server a file to keep it in:
+
+```sh
+claude mcp add violentmonkey -- npx -y @violentmonkey/mcp -p 5678 --pair-file ~/.config/violentmonkey-mcp/pairing-5678
+```
+
+The connect URL then ends with `&persistent=1`, so Violentmonkey can tell you on the approval page that it will reconnect automatically until you revoke the connection. The server never writes a file unless you pass `--pair-file`. The file is JSON, `{ "version": 1, "key": "<pairing key>" }`, created with mode 0600; anyone who can read it can act as your extension towards this server. Each server pairs with one browser: to use two browsers, run two servers on different ports, each with its own pair file. The server creates the file's directory (mode 0700) if it is missing, and refuses to start if it cannot write there.
 
 Exposing the server beyond localhost (`--host 0.0.0.0`) is your responsibility; put it behind TLS and treat the token as a password. See [docs/security.md](docs/security.md).
 

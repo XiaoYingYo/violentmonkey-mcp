@@ -14,7 +14,12 @@ const statusOutput = z.object({
   connected: z.boolean(),
   readonly: z.boolean(),
   client: z.object({ name: z.string(), version: z.string() }).optional(),
+  protocol: z.number().int().optional().describe('Wire protocol version of the extension connection'),
   tools: z.array(z.string()),
+  lastError: z
+    .object({ code: z.literal('unsupported_protocol'), protocol: z.number().int(), message: z.string() })
+    .optional()
+    .describe('Why the last connection attempt failed, if the extension and server versions do not match'),
   serverVersion: z.string(),
   connectUrl: z.string(),
 });
@@ -31,7 +36,8 @@ export function createMcpServer(session: Session, options: McpOptions) {
     {
       title: 'Violentmonkey status',
       description:
-        'Check whether Violentmonkey is connected. If not, returns a URL the user must open in their browser to authorize the connection.',
+        'Check whether Violentmonkey is connected. If not, returns a URL the user must open in their browser to authorize the connection. ' +
+        'If lastError is set, the extension and server versions do not match: show its message to the user.',
       inputSchema: z.object({}),
       outputSchema: statusOutput,
       annotations: { readOnlyHint: true },
