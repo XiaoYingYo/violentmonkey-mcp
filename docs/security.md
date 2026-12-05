@@ -16,7 +16,7 @@ Allowing an agent to write userscripts is equivalent to letting it run JavaScrip
 | An unauthenticated peer uses the version-mismatch report to inject text into the agent's context | `lastError` is composed by the server; the peer contributes only its integer protocol number. |
 | A local process relays a live handshake between the extension and the real server | Not prevented: a relay needs the real server to be reachable at the same time on another address, and plain loopback WebSocket has no channel binding. Keep the default `127.0.0.1` bind. |
 | DNS rebinding against the HTTP endpoints | The server validates the `Host` header (`127.0.0.1`, `localhost`, `[::1]`, or the configured `--host`) and rejects others. |
-| Token leakage in logs | The token travels in the `hello` frame, not the URL of the WebSocket. The connect URL (which includes the token) is only printed to stderr and returned by `vm_status`. |
+| Token leakage in logs | The token never travels over the WebSocket in protocol 2, and is in the `hello` frame (not the URL) in protocol 1. The connect URL (which includes the token) is only printed to stderr and returned by `vm_status`. |
 | Extension injecting prompt-injection payloads as tool descriptions | Tools and descriptions are defined by the server package. |
 | Script content returned to the agent contains prompt injection | Cannot be fully prevented. Tool results are plain data; agents should treat them as untrusted. |
 | Agent overwrites or deletes scripts unexpectedly | Destructive tools carry MCP annotations so clients can prompt. The extension should offer a read-only mode and optional confirmation for writes (error `403` when denied). |
@@ -39,7 +39,7 @@ Allowing an agent to write userscripts is equivalent to letting it run JavaScrip
 - Never persist the connect token. After pairing, store `{ port, pairingKey }` across browser restarts when the server reported `persistent: true` in `challenge`, and keep it in memory only otherwise. Keep one pairing per port.
 - When the connect URL has `persistent=1`, say on the approval page that the connection will be remembered until revoked. The parameter is only a display hint: anyone can write a URL, so base behavior on `challenge.persistent`.
 - List remembered servers and let the user revoke each one (drop the pairing key and close with `4002`). Deleting the server's pair file also revokes it: the next resume fails with `4005`.
-- Treat close codes `4005` (pairing invalid) and `4006` (server not authenticated) while resuming as "approve again": drop the stored pairing key and ask the user for a new connect URL. Never fall back to sending the token automatically.
+- On `4005` (pairing invalid) while resuming, drop the stored pairing key and ask the user to approve again. On `4006` (server not authenticated), stop but keep the key, so an impostor on the port cannot unpair the extension. Never fall back to sending the token automatically.
 - Provide a visible "connected" indicator and a one-click disconnect (close code `4002`).
 - Offer its own read-only setting that rejects `scripts_write`, `scripts_set_enabled` and `scripts_delete` with `403`, in addition to the server's `--readonly` flag.
 - Hold tab grants in memory only, revoke them when the tab closes, and show which tabs are granted while connected.

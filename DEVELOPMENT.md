@@ -73,7 +73,7 @@ client.connect(); // register all handlers first: they are sent in the handshake
 client.close();
 ```
 
-- `handle(name, fn)` is fully typed from the protocol package (types only, erased at build time). The client does no runtime validation: the server already validates params before forwarding and validates results before returning them, so handlers can trust their input. The client has no runtime dependencies beyond a few constants from `@violentmonkey/mcp-protocol` (about 2.6 KB gzipped).
+- `handle(name, fn)` is fully typed from the protocol package (types only, erased at build time). The client does no runtime validation: the server already validates params before forwarding and validates results before returning them, so handlers can trust their input. The client has no runtime dependencies beyond a few constants from `@violentmonkey/mcp-protocol` (about 3.1 KB gzipped).
 - Only tools known to the protocol can be handled. The set of handlers registered determines which tools the server exposes (see [docs/design.md](docs/design.md#capabilities)).
 - The client reconnects automatically with backoff for up to 5 minutes without a connection (`reconnect.giveUpAfterMs`), and sends heartbeats so a Manifest V3 service worker is kept alive. After pairing, reconnects resume with the pairing key and never send the token again.
 - The handshake is mutual (see [docs/protocol.md](docs/protocol.md#handshake)). The client stops with `closeCode` 4006 if the server fails to prove it knows the secret, and with 4005 if a resume is refused; in both cases ask the user to approve again.

@@ -17,7 +17,7 @@ Violentmonkey runs inside the browser and cannot listen on a port, so a small lo
 
 ## Prerequisites
 
-- Violentmonkey >= 2.49.5, which added MCP support. Per-tool minimums are listed under [Tools](#tools).
+- Violentmonkey >= 2.50.0. Tools added later need the version listed under [Tools](#tools).
 - Node.js >= 24
 
 ## Usage
@@ -86,34 +86,34 @@ claude mcp add --transport http violentmonkey http://127.0.0.1:5678/mcp --header
 
 ### Remembering the connection
 
-By default the server keeps the extension's pairing key in memory only, so after a server restart you open the connect URL and approve again. To skip that, give the server a file to keep it in:
+By default you approve the connection again whenever the server restarts. To have Violentmonkey reconnect on its own, pass `--pair-file` with a path where the server can keep the pairing:
 
 ```sh
 claude mcp add violentmonkey -- npx -y @violentmonkey/mcp -p 5678 --pair-file ~/.config/violentmonkey-mcp/pairing-5678
 ```
 
-The connect URL then ends with `&persistent=1`, so Violentmonkey can tell you on the approval page that it will reconnect automatically until you revoke the connection. The server never writes a file unless you pass `--pair-file`. The file is JSON, `{ "version": 1, "key": "<pairing key>" }`, created with mode 0600; anyone who can read it can act as your extension towards this server. Each server pairs with one browser: to use two browsers, run two servers on different ports, each with its own pair file. The server creates the file's directory (mode 0700) if it is missing, and refuses to start if it cannot write there.
+This needs Violentmonkey >= 2.50.4. Keep the file private, and delete it to forget the pairing. Without `--pair-file` the server writes no files.
 
 Exposing the server beyond localhost (`--host 0.0.0.0`) is your responsibility; put it behind TLS and treat the token as a password. See [docs/security.md](docs/security.md).
 
 ## Tools
 
-| Tool | Description | Annotations | Violentmonkey version |
+| Tool | Description | Annotations | Added in Violentmonkey |
 | --- | --- | --- | --- |
 | `vm_status` | Whether the extension is connected, its version, and the connect URL. Works even when disconnected. | read-only | — |
-| `scripts_list` | List scripts (id, name, namespace, version, enabled, matches). | read-only | >=2.49.5 |
-| `scripts_get` | Get a script's metadata and source code by id. | read-only | >=2.49.5 |
-| `scripts_write` | Create or update a script from source code. With `id` it updates that script; without `id` it matches by `@name` and `@namespace`, or creates a new one. Returns whether it was created. | idempotent | >=2.49.5 |
-| `scripts_set_enabled` | Enable or disable a script. | idempotent | >=2.49.5 |
-| `scripts_delete` | Remove a script. | destructive | >=2.49.5 |
-| `scripts_test_match` | Whether a script's source would be injected at a URL, answered by the extension's own matcher. | read-only | >=2.49.6 |
-| `tabs_list` | Tabs the user has granted to the agent. Empty until they grant one. | read-only | >=2.49.6 |
-| `tab_scripts` | What the extension attempted to run on a granted tab, including failures. | read-only | >=2.49.6 |
-| `tab_reload` | Reload a granted tab so scripts are re-injected. Returns the new `loadId`. | idempotent | >=2.49.6 |
-| `script_logs` | Read `GM_log` output for a granted tab, paged by a `seq` cursor. | read-only | >=2.49.6 |
-| `script_handlers` | Named handlers that userscripts registered with `GM.mcp` in a granted tab, with their descriptions and input schemas. | read-only | |
-| `script_call` | Call a registered handler with JSON params and return its result. | destructive, open-world | |
-| `script_results` | Read retained calls and reports for a granted tab, paged by a `seq` cursor. | read-only | |
+| `scripts_list` | List scripts (id, name, namespace, version, enabled, matches). | read-only | 2.49.5 |
+| `scripts_get` | Get a script's metadata and source code by id. | read-only | 2.49.5 |
+| `scripts_write` | Create or update a script from source code. With `id` it updates that script; without `id` it matches by `@name` and `@namespace`, or creates a new one. Returns whether it was created. | idempotent | 2.49.5 |
+| `scripts_set_enabled` | Enable or disable a script. | idempotent | 2.49.5 |
+| `scripts_delete` | Remove a script. | destructive | 2.49.5 |
+| `scripts_test_match` | Whether a script's source would be injected at a URL, answered by the extension's own matcher. | read-only | 2.49.6 |
+| `tabs_list` | Tabs the user has granted to the agent. Empty until they grant one. | read-only | 2.49.6 |
+| `tab_scripts` | What the extension attempted to run on a granted tab, including failures. | read-only | 2.49.6 |
+| `tab_reload` | Reload a granted tab so scripts are re-injected. Returns the new `loadId`. | idempotent | 2.49.6 |
+| `script_logs` | Read `GM_log` output for a granted tab, paged by a `seq` cursor. | read-only | 2.49.6 |
+| `script_handlers` | Named handlers that userscripts registered with `GM.mcp` in a granted tab, with their descriptions and input schemas. | read-only | 2.50.1 |
+| `script_call` | Call a registered handler with JSON params and return its result. | destructive, open-world | 2.50.1 |
+| `script_results` | Read retained calls and reports for a granted tab, paged by a `seq` cursor. | read-only | 2.50.1 |
 
 `—` means the tool is handled by the server and needs no Violentmonkey support. The extension reports which tools it implements when it connects, and the server exposes only those, so an unimplemented tool is never listed — it does not appear and then fail.
 
