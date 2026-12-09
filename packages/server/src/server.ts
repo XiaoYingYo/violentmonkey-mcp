@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { serve } from '@hono/node-server';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { WebSocketServer } from 'ws';
 import { createBridge } from './bridge';
 import { createMcpServer } from './mcp';
 import { loadPairingKey, preparePairFile, savePairingKey } from './pairing';
@@ -79,11 +80,15 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   });
 
   const httpServer = await new Promise<Server>((resolve, reject) => {
-    const listening = serve({ fetch: bridge.app.fetch, port: options.port, hostname: host });
+    const listening = serve({
+      fetch: bridge.app.fetch,
+      port: options.port,
+      hostname: host,
+      websocket: { server: new WebSocketServer({ noServer: true }) },
+    });
     listening.once('error', reject);
     listening.once('listening', () => resolve(listening as Server));
   });
-  bridge.injectWebSocket(httpServer);
 
   let stdioClose: (() => Promise<void>) | undefined;
   if (transport === 'stdio') {

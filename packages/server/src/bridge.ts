@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createNodeWebSocket } from '@hono/node-ws';
+import { upgradeWebSocket } from '@hono/node-server';
 import { Hono } from 'hono';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createMcpServer, type McpOptions } from './mcp';
@@ -25,7 +25,6 @@ function hostname(hostHeader: string) {
 export function createBridge(options: BridgeOptions) {
   const { session } = options;
   const app = new Hono();
-  const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app });
 
   const allowedHosts = new Set([...LOOPBACK_HOSTS, options.host.toLowerCase()]);
   const wildcardBind = options.host === '0.0.0.0' || options.host === '::';
@@ -104,7 +103,6 @@ export function createBridge(options: BridgeOptions) {
 
   return {
     app,
-    injectWebSocket,
     async closeTransports() {
       await Promise.all([...transports.values()].map((t) => t.close()));
     },

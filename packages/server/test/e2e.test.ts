@@ -4,14 +4,14 @@ import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { serve } from '@hono/node-server';
-import { createNodeWebSocket } from '@hono/node-ws';
+import { serve, upgradeWebSocket } from '@hono/node-server';
 import { Hono } from 'hono';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createClient, ToolCallError, type McpClient } from '@violentmonkey/mcp-client';
 import { CloseCode, SECRET_PATTERN, type ToolOutput } from '@violentmonkey/mcp-protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebSocketServer } from 'ws';
 import { startServer, type RunningServer } from '../src/index';
 
 const TOKEN = 'test-token';
@@ -650,7 +650,6 @@ describe('mutual authentication and pairing', () => {
   /** A server on the port that does not know the secret. */
   async function impostor(respond: (hello: any, ws: { send(data: string): void; close(code?: number, reason?: string): void }) => void) {
     const app = new Hono();
-    const { upgradeWebSocket, injectWebSocket } = createNodeWebSocket({ app });
     const received: string[] = [];
     app.get('/ws', upgradeWebSocket(() => ({
       onMessage: (event, ws) => {
@@ -659,11 +658,15 @@ describe('mutual authentication and pairing', () => {
       },
     })));
     const httpServer = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
-      const s = serve({ fetch: app.fetch, port, hostname: '127.0.0.1' });
+      const s = serve({
+        fetch: app.fetch,
+        port,
+        hostname: '127.0.0.1',
+        websocket: { server: new WebSocketServer({ noServer: true }) },
+      });
       s.once('error', reject);
       s.once('listening', () => resolve(s));
     });
-    injectWebSocket(httpServer);
     cleanup.push(() => new Promise<void>((resolve) => {
       httpServer.close(() => resolve());
       (httpServer as any).closeAllConnections();

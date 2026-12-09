@@ -25,7 +25,7 @@ Pure TypeScript, no I/O. Two entry points:
 Processes:
 
 1. **MCP front end** using `@modelcontextprotocol/sdk` `McpServer`, with either `StdioServerTransport` or `StreamableHTTPServerTransport`.
-2. **Bridge** (Hono app on `@hono/node-server` + `@hono/node-ws`) listening on `host:port`:
+2. **Bridge** (Hono app on `@hono/node-server` + `ws`) listening on `host:port`:
    - `GET /ws` - WebSocket upgrade for the extension.
    - `POST|GET|DELETE /mcp` - Streamable HTTP MCP, only when `--transport http`.
    - `GET /health` - unauthenticated liveness probe returning `{ "ok": true }` only (no connection or token info).

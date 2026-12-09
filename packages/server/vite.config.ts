@@ -9,7 +9,7 @@ const external = [
 
 export default defineConfig({
   build: {
-    target: 'node20',
+    target: 'node24',
     ssr: true,
     lib: {
       entry: { index: 'src/index.ts', cli: 'src/cli.ts' },
