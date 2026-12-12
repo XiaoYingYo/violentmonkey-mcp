@@ -116,6 +116,42 @@ describe('violentmonkey mcp', () => {
     expect(updated.structuredContent).toMatchObject({ created: false, script: { id: 1 } });
   });
 
+  it('applies structured source edits over HTTP and WebSocket without losing literal content', async () => {
+    const ext = extension();
+    let code = 'a\nb\nc\n';
+    const writes: unknown[] = [];
+    ext.handle('scripts_get', () => ({ script: { ...summary, code } }));
+    ext.handle('scripts_write', input => {
+      writes.push(input);
+      code = input.code;
+      return { script: summary, created: false };
+    });
+    ext.connect();
+    await waitFor(() => ext.status === 'open');
+    const tool = (await mcp.listTools()).tools.find(tool => tool.name === 'apply_diff')!;
+    expect(Object.keys(tool.inputSchema.properties!)).toEqual(['id', 'expected_revision', 'edits']);
+    for (const eol of ['\n', '\r\n']) {
+      for (const [replacement, expected] of [
+        [`b${eol}`, `a${eol}b${eol}${eol}c${eol}`],
+        ['', `a${eol}${eol}c${eol}`],
+        ["\"quoted\"\\n$&$`$'$$", `a${eol}"quoted"\\n$&$\`$'$$${eol}c${eol}`],
+      ]) {
+        code = `a${eol}b${eol}c${eol}`;
+        const read = await mcp.callTool({ name: 'scripts_get', arguments: { id: 1 } });
+        const text = (read.content as Array<{ text: string }>).map(item => item.text).join('\n');
+        const expected_revision = /Revision: ([a-f0-9]{64})/.exec(text)![1]!;
+        const before = writes.length;
+        const result = await mcp.callTool({
+          name: 'apply_diff', arguments: { id: 1, expected_revision, edits: [{ old: 'b', new: replacement! }] },
+        });
+        expect(result.isError).not.toBe(true);
+        expect(code).toBe(expected);
+        expect(writes).toHaveLength(before + 1);
+        expect(writes[before]).toEqual({ id: 1, code: expected });
+      }
+    }
+  });
+
   it('only lists tools supported by the extension while connected', async () => {
     const ext = extension();
     ext.handle('scripts_list', () => ({ scripts: [] }));

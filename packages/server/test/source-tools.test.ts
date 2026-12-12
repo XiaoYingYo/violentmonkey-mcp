@@ -31,6 +31,34 @@ describe('source tools over the actual MCP adapter', () => {
     expect(f.writes).toEqual([]);
   });
 
+  it('advertises structured edits only and rejects malformed or legacy edit inputs', async () => {
+    const f = await fixture();
+    const tool = (await f.client.listTools()).tools.find(tool => tool.name === 'apply_diff')!;
+    expect(Object.keys(tool.inputSchema.properties!)).toEqual(['id', 'expected_revision', 'edits']);
+    expect(tool.inputSchema.required).toEqual(['id', 'expected_revision', 'edits']);
+    expect(tool.description).toContain('Apply structured edits');
+    expect(tool.description).toContain('new is literal');
+    expect(tool.description).toContain('not earlier replacement results');
+    const read = await f.call('scripts_get', { id: 1 });
+    const expected_revision = /Revision: ([a-f0-9]{64})/.exec(read.text)![1]!;
+    for (const input of [
+      { diff: 'legacy format' },
+      { edits: [] },
+      { edits: [{ old: '', new: 'x' }] },
+      { edits: [{ old: 'const', new: 1 }] },
+      { edits: [{ old: 'const' }] },
+      { edits: [{ old: 'const', new: 'x', replaceAll: 'true' }] },
+      { edits: [{ old: 'const', new: 'x', line: 4 }] },
+      { edits: Array.from({ length: 101 }, () => ({ old: 'const', new: 'x' })) },
+    ]) {
+      expect((await f.call('apply_diff', { id: 1, expected_revision, ...input })).isError).toBe(true);
+    }
+    expect((await f.call('apply_diff', {
+      id: 1, edits: [{ old: 'const x = 1;', new: 'new' }],
+    })).isError).toBe(true);
+    expect(f.writes).toEqual([]);
+  });
+
   it('defaults to complete source and retains optional focused line ranges', async () => {
     const f = await fixture({ code: Array.from({ length: 1000 }, (_, i) => `line${i + 1}`).join('\n') });
     const first = await f.call('scripts_get', { id: 1 });

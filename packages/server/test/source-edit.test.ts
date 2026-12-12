@@ -1,84 +1,134 @@
 import { describe, expect, it } from 'vitest';
-import { parseDiff, planDiff } from '../src/source-edit';
-import { SourceText } from '../src/source-text';
+import { MAX_REPLACEMENTS, planEdits } from '../src/source-edit';
+import { MAX_SOURCE_LENGTH, SourceText } from '../src/source-text';
 
-const diff = (search: string, replacement: string, line = '') =>
-  `<<<<<<< SEARCH${line ? ':' + line : ''}\n${search}\n=======\n${replacement}\n>>>>>>> REPLACE`;
-
-describe('exact source edits', () => {
-  it('matches whole lines only and never relocates an incorrect explicit hint', () => {
-    const source = new SourceText(' alpha\nalpha\nend');
-    expect(() => planDiff(source, parseDiff(diff('alpha', 'new', '1')))).toThrow(/specified line/);
-    expect(() => planDiff(source, parseDiff(diff('alp', 'new')))).toThrow(/not found/);
-    expect(planDiff(source, parseDiff(diff('alpha', 'new'))).code).toBe(' alpha\nnew\nend');
-    expect(() => planDiff(new SourceText('x\nx'), parseDiff(diff('x', 'y')))).toThrow(/ambiguous/);
-    expect(planDiff(new SourceText('x\nx'), parseDiff(diff('x', 'y', '2'))).code).toBe('x\ny');
+describe('exact substring edits', () => {
+  it('distinguishes added blank lines, blank replacements and deletion for LF and CRLF', () => {
+    for (const eol of ['\n', '\r\n']) {
+      const source = new SourceText(`a${eol}b${eol}c${eol}`);
+      for (const [old, replacement, expected] of [
+        ['b', `b${eol}`, `a${eol}b${eol}${eol}c${eol}`],
+        ['b', '', `a${eol}${eol}c${eol}`],
+        [`b${eol}`, `b${eol}${eol}`, `a${eol}b${eol}${eol}c${eol}`],
+        [`b${eol}`, eol, `a${eol}${eol}c${eol}`],
+        [`b${eol}`, '', `a${eol}c${eol}`],
+        [`b${eol}`, `b${eol}${eol}${eol}`, `a${eol}b${eol}${eol}${eol}c${eol}`],
+      ]) {
+        expect(planEdits(source, [{ old: old!, new: replacement! }]).code).toBe(expected);
+      }
+    }
   });
 
-  it('preserves untouched mixed endings and original coordinates; empty replacement deletes lines', () => {
-    const source = new SourceText('a\r\nb\nc\r\nd');
-    const result = planDiff(source, [
-      { line: 4, search: 'd', replacement: 'last' },
-      { line: 1, search: 'a', replacement: 'A\nB' },
-      { line: 2, search: 'b', replacement: '' },
-    ]);
-    expect(result.code).toBe('A\r\nB\r\nc\r\nlast');
-    expect(source.code).toBe('a\r\nb\nc\r\nd');
-    expect(() => source.lineEdit({ start_line: 1, end_line: 99 }, '')).toThrow(/Invalid line range/);
+  it('preserves exact replacement endings, including mixed endings, lone CR and EOF', () => {
+    expect(planEdits(new SourceText('a\r\nb\r\nc'), [{ old: 'b\r\n', new: 'B\n\n' }]).code).toBe('a\r\nB\n\nc');
+    for (const replacement of ['', 'y', 'y\n', 'y\r\n', 'y\n\n', '\n', '\r']) {
+      expect(planEdits(new SourceText('x'), [{ old: 'x', new: replacement }]).code).toBe(replacement);
+    }
+    expect(planEdits(new SourceText('x\n'), [{ old: 'x\n', new: 'y' }]).code).toBe('y');
+    expect(planEdits(new SourceText('x\r'), [{ old: 'x\r', new: 'y\r' }]).code).toBe('y\r');
   });
 
-  it('handles long repeated prefixes without rescanning every candidate sequence', () => {
-    const source = new SourceText('a\n'.repeat(30_000) + 'b\n');
-    const search = 'a\n'.repeat(15_000) + 'b';
-    expect(planDiff(source, [{ search, replacement: 'done' }]).code)
-      .toBe('a\n'.repeat(15_000) + 'done\n');
-    expect(() => planDiff(new SourceText('a\na\na'), [
-      { search: 'a\na', replacement: 'x' },
-    ])).toThrow(/ambiguous/);
+  it('supports edits within a line without whitespace normalization or fuzzy matching', () => {
+    const source = new SourceText('const value = 10; // keep\n');
+    expect(planEdits(source, [{ old: 'value = 10', new: 'value = 20' }]).code).toBe('const value = 20; // keep\n');
+    expect(() => planEdits(source, [{ old: 'value=10', new: 'bad' }])).toThrow(/not found/);
+    expect(() => planEdits(new SourceText('b\r\n'), [{ old: 'b\n', new: 'bad' }])).toThrow(/not found/);
+    expect(() => planEdits(source, [{ old: '', new: 'bad' }])).toThrow(/must not be empty/);
   });
 
-  it('rejects a malformed later block, nonmarkers and empty SEARCH', () => {
-    for (const text of [
-      diff('a', 'b') + '\n<<<<<<< SEARCH\nlater',
-      diff('a', 'b') + '\ntrailing',
-      diff('', 'b'),
-      '<<<<<<< SEARCH:0\na\n=======\nb\n>>>>>>> REPLACE',
-      '<<<<<<< SEARCH\na\n=======\nb\n=======\nc\n>>>>>>> REPLACE',
-    ]) expect(() => parseDiff(text)).toThrow();
-    expect(() => parseDiff(diff('', 'b'))).toThrow(/Use line_replace/);
+  it('requires one exact occurrence unless replaceAll is explicitly enabled', () => {
+    const source = new SourceText('x x x');
+    for (const replaceAll of [undefined, false]) {
+      expect(() => planEdits(source, [{ old: 'x', new: 'y', replaceAll }])).toThrow(/ambiguous/);
+    }
+    expect(planEdits(source, [{ old: 'x', new: 'y', replaceAll: true }]).code).toBe('y y y');
+    expect(() => planEdits(source, [{ old: 'missing', new: 'y', replaceAll: true }])).toThrow(/not found/);
+    expect(planEdits(source, [{ old: 'x x x', new: 'y' }]).code).toBe('y');
   });
 
-  it('rejects overlap and a missing later match before constructing any persisted output', () => {
-    const source = new SourceText('a\nb\nc');
-    expect(() => planDiff(source, [
-      { line: 1, search: 'a\nb', replacement: 'ok' }, { line: 2, search: 'b', replacement: 'bad' },
-    ])).toThrow(/overlap/);
-    expect(() => planDiff(source, [
-      { search: 'a', replacement: 'ok' }, { search: 'absent', replacement: 'bad' },
-    ])).toThrow(/not found/);
-    expect(source.code).toBe('a\nb\nc');
+  it('counts overlapping candidates as ambiguous but replaces all left-to-right nonoverlapping matches', () => {
+    expect(() => planEdits(new SourceText('aaa'), [{ old: 'aa', new: 'x' }])).toThrow(/ambiguous/);
+    expect(planEdits(new SourceText('aaaaa'), [{ old: 'aa', new: 'x', replaceAll: true }]).code).toBe('xxa');
+    expect(planEdits(new SourceText('a'), [{ old: 'a', new: 'aa', replaceAll: true }]).code).toBe('aa');
   });
 
-  it('quotes delimiter-looking source and preserves source whitespace without decoding entities', () => {
-    const source = new SourceText('=======\n <literal>&lt;\n');
-    const parsed = parseDiff(diff('\\=======\n <literal>&lt;', '\\>>>>>>> REPLACE'));
-    expect(planDiff(source, parsed).code).toBe('>>>>>>> REPLACE\n');
+  it('plans every edit against the original source, regardless of input order', () => {
+    const source = new SourceText('a b');
+    expect(planEdits(source, [{ old: 'b', new: 'c' }, { old: 'a', new: 'b' }]).code).toBe('b c');
+    expect(() => planEdits(source, [{ old: 'a', new: 'z' }, { old: 'z', new: 'c' }])).toThrow(/not found/);
+    expect(planEdits(new SourceText('ab'), [{ old: 'a', new: 'A' }, { old: 'b', new: 'B' }]).code).toBe('AB');
+    expect(source.code).toBe('a b');
   });
 
-  it('preserves payload trailing CR and quotes indented marker-looking lines', () => {
-    expect(planDiff(new SourceText('x'), parseDiff(diff('x', 'y\r'))).code).toBe('y\r');
-    expect(() => planDiff(new SourceText('x'), parseDiff(diff('x\r', 'y')))).toThrow(/not found/);
-    expect(planDiff(new SourceText('x\r\n'), parseDiff(diff('x', 'y').replace(/\n/g, '\r\n'))).code)
-      .toBe('y\r\n');
-    expect(planDiff(new SourceText('  =======\n'), parseDiff(diff('\\  =======', '\\  >>>>>>> REPLACE'))).code)
-      .toBe('  >>>>>>> REPLACE\n');
-    expect(planDiff(new SourceText('\\=======\n'), parseDiff(diff('\\\\=======', 'done'))).code)
-      .toBe('done\n');
+  it('rejects overlap, duplicate targets and collisions with expanded replacements', () => {
+    const source = new SourceText('abc abc');
+    for (const edits of [
+      [{ old: 'abc a', new: 'x' }, { old: 'c abc', new: 'y' }],
+      [{ old: 'abc a', new: 'x' }, { old: 'abc a', new: 'y' }],
+      [{ old: 'a', new: 'x', replaceAll: true }, { old: 'abc a', new: 'y' }],
+    ]) expect(() => planEdits(source, edits)).toThrow(/overlap/);
+    expect(source.code).toBe('abc abc');
   });
 
-  it('treats former ID markers as ordinary exact source text', () => {
+  it('keeps quotes, backslashes, literal newline escapes, replacement tokens and markers literal', () => {
+    const old = 'const s = "C:\\\\tmp\\\\n";';
+    const replacement = "\"quoted\"\\literal\\n$&$`$'$$\n<<<<<<< SEARCH\n=======\n>>>>>>> REPLACE\n <literal>&lt;";
+    const edits = JSON.parse(JSON.stringify([{ old, new: replacement }]));
+    expect(planEdits(new SourceText(old + '\n'), edits).code).toBe(replacement + '\n');
     const marker = '[apply_id:token]';
-    expect(planDiff(new SourceText(`${marker}\n`), parseDiff(diff(marker, 'literal'))).code).toBe('literal\n');
-    expect(() => planDiff(new SourceText('other\n'), parseDiff(diff(marker, 'literal')))).toThrow(/not found/);
+    expect(planEdits(new SourceText(marker), [{ old: marker, new: 'literal' }]).code).toBe('literal');
+  });
+
+  it('preserves BOM, Unicode and distinct lone surrogates without extra decoding', () => {
+    const source = new SourceText('\ufeff中文😀\ud800\r\nend');
+    expect(planEdits(source, [{ old: '中文😀\ud800', new: '替换\ud801' }]).code).toBe('\ufeff替换\ud801\r\nend');
+    expect(() => planEdits(source, [{ old: '中文😀\ud801', new: 'bad' }])).toThrow(/not found/);
+  });
+
+  it('handles long repeated prefixes without rescanning every candidate substring', () => {
+    const source = new SourceText('a'.repeat(120_000) + 'b');
+    expect(planEdits(source, [{ old: 'a'.repeat(60_000) + 'b', new: 'done' }]).code)
+      .toBe('a'.repeat(60_000) + 'done');
+  });
+
+  it('bounds expanded replacement plans without silently dropping matches', () => {
+    expect(planEdits(new SourceText('a'.repeat(MAX_REPLACEMENTS)), [
+      { old: 'a', new: '', replaceAll: true },
+    ]).code).toBe('');
+    expect(() => planEdits(new SourceText('a'.repeat(MAX_REPLACEMENTS + 1)), [
+      { old: 'a', new: '', replaceAll: true },
+    ])).toThrow(/exceeds 100000 replacements/);
+  });
+
+  it('checks final source size before constructing an oversized expansion', () => {
+    expect(() => planEdits(new SourceText('a'.repeat(100)), [
+      { old: 'a', new: 'x'.repeat(100_000), replaceAll: true },
+    ])).toThrow(/Source exceeds/);
+    const large = 'x'.repeat(MAX_SOURCE_LENGTH);
+    expect(planEdits(new SourceText('ab'), [{ old: 'a', new: large }, { old: 'b', new: '' }]).code).toBe(large);
+  });
+
+  it('agrees with direct literal substring semantics on exhaustive small inputs', () => {
+    for (let length = 0; length <= 6; length++) {
+      for (let bits = 0; bits < 2 ** length; bits++) {
+        const text = Array.from({ length }, (_, i) => bits & (1 << i) ? 'a' : 'b').join('');
+        const source = new SourceText(text);
+        for (const old of ['a', 'b', 'aa', 'ab', 'ba', 'bb', 'aba', '$']) {
+          const first = text.indexOf(old);
+          const second = first < 0 ? -1 : text.indexOf(old, first + 1);
+          if (first < 0 || second >= 0) {
+            expect(() => planEdits(source, [{ old, new: '$&\n' }])).toThrow();
+          } else {
+            expect(planEdits(source, [{ old, new: '$&\n' }]).code)
+              .toBe(text.slice(0, first) + '$&\n' + text.slice(first + old.length));
+          }
+          if (first < 0) {
+            expect(() => planEdits(source, [{ old, new: '$&\n', replaceAll: true }])).toThrow(/not found/);
+          } else {
+            expect(planEdits(source, [{ old, new: '$&\n', replaceAll: true }]).code).toBe(text.split(old).join('$&\n'));
+          }
+        }
+      }
+    }
   });
 });

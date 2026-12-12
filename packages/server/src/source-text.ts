@@ -107,6 +107,7 @@ export class SourceText {
   replace(edits: SourceEdit[]) {
     const sorted = [...edits].sort((a, b) => a.start - b.start || a.end - b.end);
     let previous: SourceEdit | undefined;
+    let length = this.code.length;
     for (const edit of sorted) {
       if (!Number.isSafeInteger(edit.start) || !Number.isSafeInteger(edit.end)
         || edit.start < 0 || edit.end < edit.start || edit.end > this.code.length) {
@@ -116,7 +117,9 @@ export class SourceText {
         invalid('Replacement blocks overlap or share an insertion point.');
       }
       previous = edit;
+      length += edit.content.length - (edit.end - edit.start);
     }
+    if (length > MAX_SOURCE_LENGTH) invalid(`Source exceeds ${MAX_SOURCE_LENGTH} UTF-16 units.`);
     const parts: string[] = [];
     let cursor = 0;
     for (const edit of sorted) {
@@ -124,8 +127,6 @@ export class SourceText {
       cursor = edit.end;
     }
     parts.push(this.code.slice(cursor));
-    const result = parts.join('');
-    if (result.length > MAX_SOURCE_LENGTH) invalid(`Source exceeds ${MAX_SOURCE_LENGTH} UTF-16 units.`);
-    return result;
+    return parts.join('');
   }
 }

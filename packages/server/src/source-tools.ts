@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { ErrorCode, ToolCallError } from '@violentmonkey/mcp-protocol';
 import type { Session } from './session';
-import { SourceText, invalid, conflict, MAX_OUTPUT_LENGTH } from './source-text';
+import { SourceText, invalid, conflict, MAX_OUTPUT_LENGTH, MAX_SOURCE_LENGTH } from './source-text';
 import { SourceSearch } from './source-search';
-import { parseDiff, planDiff } from './source-edit';
+import { planEdits } from './source-edit';
 
 const id = z.number().int().positive().describe('Installed script ID from scripts_list');
 const line = z.number().int().positive();
@@ -27,11 +27,11 @@ export const sourceInputs = {
   }),
   apply_diff: z.strictObject({
     id, expected_revision: revision,
-    diff: z.string().min(1).max(8_000_000).describe(
-      'Complete SEARCH/REPLACE blocks: <<<<<<< SEARCH[:line], =======, >>>>>>> REPLACE. ' +
-      'Use exact whole-line source as SEARCH and the Revision from scripts_get as expected_revision. ' +
-      'For long ranges, use line_replace. Quote marker-looking source lines with a leading backslash.',
-    ),
+    edits: z.array(z.strictObject({
+      old: z.string().min(1).max(MAX_SOURCE_LENGTH).describe('Exact nonempty source substring, including any intended line endings'),
+      new: z.string().max(MAX_SOURCE_LENGTH).describe('Literal replacement; empty deletes the matched substring. No newline normalization or extra unescaping.'),
+      replaceAll: z.boolean().default(false).describe('Replace all left-to-right nonoverlapping occurrences; otherwise old must occur exactly once'),
+    })).min(1).max(100).describe('Edits against one original source revision; overlapping replacements fail the entire batch'),
   }),
   line_replace: z.strictObject({
     id, expected_revision: revision,
@@ -52,11 +52,14 @@ export const sourceDescriptions: Record<SourceToolName, string> = {
     'captures and optional context with original one-based lines and zero-based UTF-16 columns. ' +
     'Supports JavaScript lookaround/backreferences, not Rust regex syntax. Source is never executed. ' +
     'Search is discovery, not write authorization. No execution timeout is imposed; complex patterns may run until completion or connection closure.',
-  apply_diff: 'Apply exact whole-line SEARCH/REPLACE blocks against one original source revision and immediately save once through scripts_write. ' +
+  apply_diff: 'Apply structured edits [{old,new,replaceAll?}] against one original source revision and immediately save once through scripts_write. ' +
     'Prefer a single direct call for short edits when exact current source and Revision are already available; do not re-read unnecessarily. ' +
-    'If source or Revision is missing or stale, read the source first; never guess. Combine related nonoverlapping changes in one diff batch. ' +
-    'Pass the Revision from scripts_get as expected_revision. For long ranges, use line_replace. ' +
-    'No fuzzy/whitespace matching; an incorrect line hint never relocates. All blocks must succeed; ambiguous/overlapping/stale edits fail. ' +
+    'If source or Revision is missing or stale, read the source first; never guess. Pass the Revision from scripts_get as expected_revision. ' +
+    'old is a nonempty exact substring, including whitespace and line endings, and must occur exactly once unless replaceAll is true. ' +
+    'replaceAll replaces left-to-right nonoverlapping occurrences. All edits use the original source, not earlier replacement results. ' +
+    'new is literal: preserve quotes, backslashes, LF/CRLF and trailing blank lines; do not add, normalize or double-unescape newlines. ' +
+    'No diff markers, regex replacement syntax or line hints. For long ranges, use line_replace. ' +
+    'At most 100 edits and 100000 expanded replacements; missing/ambiguous/overlapping/stale or over-budget edits fail the whole batch. ' +
     'Re-reads source before the original scripts_write. This is NOT atomic: concurrent browser edits can still race the save. ' +
     'No automatic tab reload. Never automatically retry uncertain save feedback.',
   line_replace: 'Use for long ranges: replace inclusive original source line ranges and immediately save once through scripts_write. ' +
@@ -119,8 +122,8 @@ export class SourceTools {
       const current = await this.read(args.id);
       const { source, epoch } = current;
       if (source.revision !== args.expected_revision) conflict('Source revision changed. Read it again before editing.');
-      const plan = 'diff' in args
-        ? planDiff(source, parseDiff(args.diff))
+      const plan = 'edits' in args
+        ? planEdits(source, args.edits)
         : {
           code: source.replace(args.blocks.map(block => source.lineEdit(block, block.content))),
           count: args.blocks.length,

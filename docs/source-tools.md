@@ -53,29 +53,43 @@ Both `apply_diff` and `line_replace` require:
 - `expected_revision` copied from a `scripts_get` source read.
 - An existing extension supporting the original `scripts_get` and `scripts_write` tools. No extension update or new wire parameter is required.
 
-A batch is planned entirely against **one original source**. All blocks must validate, and a final source re-read must still exactly match, before one call to the existing `scripts_write({id,code})`. There is no draft store, fuzzy matching, whitespace repair, automatic relocation, or automatic tab reload. The re-read and save are separate operations: concurrent browser edits can still be overwritten in that gap. This server-only mode deliberately does not claim atomic save protection.
+A batch is planned entirely against **one original source**. All edits must validate, and a final source re-read must still exactly match, before one call to the existing `scripts_write({id,code})`. There is no draft store, fuzzy matching, whitespace repair, automatic relocation, or automatic tab reload. The re-read and save are separate operations: concurrent browser edits can still be overwritten in that gap. This server-only mode deliberately does not claim atomic save protection.
 
 ### Choose the shortest safe workflow
 
-- For a short edit with exact current source and its `Revision` already visible, make **one direct `apply_diff` call**. Put the literal original lines in SEARCH and pass that Revision as `expected_revision`. Do not repeat a read unnecessarily.
+- For a short edit with exact current source and its `Revision` already visible, make **one direct `apply_diff` call**. Put the exact original substring in `old`, the literal replacement in `new`, and pass that Revision as `expected_revision`. Do not repeat a read unnecessarily.
 - If the source or Revision is missing or stale, first read it with `scripts_get`, which defaults to the complete source. Use an explicit range only for focused or oversized reads. Never guess original text, line numbers or revision.
-- Combine related nonoverlapping changes into one diff batch against the same original source.
+- Combine related nonoverlapping changes into one `edits` batch against the same original source.
 - For long ranges, use `line_replace` with the original inclusive line numbers and `expected_revision` from `scripts_get`.
 - A failed stale check requires refreshed evidence, not a blind retry. The server's internal final source re-read remains in place regardless of the number of model tool calls.
 
-### SEARCH/REPLACE
+### Exact substring replacements
 
 ```json
 {
   "id": 1,
   "expected_revision": "<revision>",
-  "diff": "<<<<<<< SEARCH:4\nconst value = 1;\n=======\nconst value = 2;\n>>>>>>> REPLACE"
+  "edits": [
+    { "old": "value = 1", "new": "value = 2" }
+  ]
 }
 ```
 
-SEARCH compares complete logical lines exactly, including indentation and Unicode. LF/CRLF in the diff are line separators, not part of the comparison text. A line hint must match at that exact original line; it never searches elsewhere on failure. Without a hint, exactly one matching location is required. Duplicate matches require a hint or more context.
+`apply_diff` accepts only structured `edits: [{ old, new, replaceAll? }]`; the former marker-based `diff` input and line hints are not accepted. `old` must be a nonempty exact substring. It may span lines or cover part of a line. By default it must occur exactly once, including overlapping candidate occurrences; otherwise the entire batch fails. Include more original context to disambiguate, or use `line_replace` for exact line ranges.
 
-Headers accept six through eight angle brackets. The separator is exactly seven equals signs. Prefix a marker-looking source line by one backslash (before its indentation) to quote it; the quote is removed during parsing. An additional leading backslash quotes an existing escape before a marker. No XML entities are decoded. The first SEARCH header determines LF or CRLF diff framing; ambiguous mixed CRLF framing is rejected rather than stripping payload CR data. Empty SEARCH is rejected; use `line_replace` with `expected_revision` to target an existing blank line.
+With `replaceAll: true`, all left-to-right **nonoverlapping** occurrences of that `old` are replaced. No match is still an error. Every entry is matched against the same original source, never against results introduced by earlier entries. Overlap between any selected replacements, including expanded `replaceAll` matches, rejects the entire batch.
+
+`new` is inserted literally, including quotes, backslashes, BOM, Unicode, LF/CRLF, trailing blank lines and a missing EOF newline. Empty `new` deletes only the matched substring. There is no line-ending normalization, automatic terminal newline, regex replacement-token expansion, marker escaping, XML entity decoding or additional unescaping. JSON escaping still applies normally to both `old` and `new`.
+
+For source `a\nb\nc\n`, these operations have different meanings:
+
+| `old` | `new` | Result |
+| --- | --- | --- |
+| `"b"` | `"b\n"` | `a\nb\n\nc\n` (add a blank line) |
+| `"b"` | `""` | `a\n\nc\n` (leave a blank line) |
+| `"b\n"` | `""` | `a\nc\n` (delete the line) |
+
+At most 100 edit entries and 100,000 expanded replacements are accepted per call. Each `old` and `new`, and the final source, are limited to 8,000,000 UTF-16 units. Exceeding a budget rejects the whole batch before saving; replacements are never silently dropped.
 
 ### Original line ranges
 
@@ -102,6 +116,6 @@ Ranges may be out of order but may not overlap. Empty content deletes the select
 - Matching and batch planning are exact; this does not imply atomic storage publication, transactional metadata rollback, or same-content ABA detection. The success response explicitly says `Save guard: pre-save re-read only; not atomic`.
 - Save/disconnect/timeout feedback can be uncertain after dispatch. Never automatically retry a mutation with uncertain feedback. Re-read and reconcile actual state first.
 - No URL redaction is implemented. Original metadata and source remain user data.
-- First source indexing/hashing and full-source persistence are O(N); selected line-boundary lookup is O(1), position lookup O(log L), edit sorting O(B log B), and output construction proportional to source/output size. Regex and unhinted matching are not O(1).
+- First source indexing/hashing and full-source persistence are O(N); selected line-boundary lookup is O(1), position lookup O(log L), edit sorting O(B log B), and output construction proportional to source/output size. Exact substring matching uses KMP with O(N + P) work per edit entry, where P is its `old` length and B includes expanded replacements. Regex and substring matching are not O(1).
 
 Only the locally built MCP server needs to be activated. The existing browser extension remains unchanged. Building does not replace an already running npm-cache process. Normal MCP-client restart/reconnect and any fresh browser approval are separate activation steps.
