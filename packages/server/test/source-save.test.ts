@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { fixture } from './source-fixture';
 
 const revision = (text: string) => /Revision: ([a-f0-9]{64})/.exec(text)![1]!;
-const applyId = (text: string) => /apply_diff_id: ([a-f0-9-]{36})/.exec(text)![1]!;
 const diff = (search: string, content: string, line = '') =>
   `<<<<<<< SEARCH${line ? ':' + line : ''}\n${search}\n=======\n${content}\n>>>>>>> REPLACE`;
 
@@ -47,45 +46,42 @@ describe('server-rechecked source saves through the original extension API', () 
     expect(f.code).toBe(original + '// changed externally\n');
   });
 
-  it('consumes a saved apply ID even for no-ops and prevents replay', async () => {
+  it('saves an exact literal no-op without requiring temporary IDs', async () => {
     const f = await fixture();
-    const ids = await f.call('gen_apply_id', { id: 1, ranges: [{ start_line: 4, end_line: 4 }] });
-    const args = {
-      id: 1, expected_revision: revision(ids.text),
-      diff: diff(`[apply_id:${applyId(ids.text)}]`, 'const x = 1;'),
-    };
-    const first = await f.call('apply_diff', args);
-    expect(first.text).toContain('Changed: false');
-    expect(first.isError).not.toBe(true);
-    expect((await f.call('apply_diff', args)).text).toContain('missing, consumed');
+    const read = await f.call('scripts_get', { id: 1 });
+    const result = await f.call('apply_diff', {
+      id: 1, expected_revision: revision(read.text), diff: diff('const x = 1;', 'const x = 1;'),
+    });
+    expect(result.text).toContain('Changed: false');
+    expect(result.isError).not.toBe(true);
     expect(f.writes).toHaveLength(1);
   });
 
-  it('does not consume IDs on failed planning and rejects cross-script use', async () => {
+  it('allows a corrected batch after failed planning without writing the failed batch', async () => {
     const f = await fixture();
-    const ids = await f.call('gen_apply_id', { id: 1, ranges: [{ start_line: 4, end_line: 4 }] });
-    const expected_revision = revision(ids.text);
-    const body = diff(`[apply_id:${applyId(ids.text)}]`, 'const x = 3;');
+    const read = await f.call('scripts_get', { id: 1 });
+    const expected_revision = revision(read.text);
+    const body = diff('const x = 1;', 'const x = 3;');
     expect((await f.call('apply_diff', {
       id: 1, expected_revision, diff: body + '\n' + diff('absent', 'bad'),
     })).isError).toBe(true);
-    expect((await f.call('apply_diff', { id: 2, expected_revision, diff: body })).isError).toBe(true);
     expect(f.writes).toHaveLength(0);
     expect((await f.call('apply_diff', { id: 1, expected_revision, diff: body })).isError).not.toBe(true);
     expect(f.writes).toHaveLength(1);
   });
 
-  it('invalidates IDs when the extension connection is replaced even with equal source', async () => {
+  it('rejects in-flight edits if the extension reconnects even with equal source', async () => {
     const f = await fixture();
-    const ids = await f.call('gen_apply_id', { id: 1, ranges: [{ start_line: 4, end_line: 4 }] });
+    const read = await f.call('scripts_get', { id: 1 });
     const epoch = f.session.epoch;
-    f.connectExtension();
-    expect(f.session.epoch).toBeGreaterThan(epoch);
+    // Replace the connection during the final pre-save read.
+    f.control.beforeRead = count => { if (count === 3) f.connectExtension(); };
     const result = await f.call('apply_diff', {
-      id: 1, expected_revision: revision(ids.text), diff: diff(`[apply_id:${applyId(ids.text)}]`, 'new'),
+      id: 1, expected_revision: revision(read.text), diff: diff('const x = 1;', 'new'),
     });
     expect(result.isError).toBe(true);
-    expect(result.text).toContain('missing, consumed');
+    expect(result.text).toContain('connection was replaced');
+    expect(f.session.epoch).toBeGreaterThan(epoch);
     expect(f.writes).toEqual([]);
     await expect(f.session.callTool('scripts_write', { id: 1, code: 'bad' }, epoch)).rejects.toThrow(/connection changed/);
   });
@@ -130,12 +126,12 @@ describe('server-rechecked source saves through the original extension API', () 
     expect(f.writes).toHaveLength(1);
   });
 
-  it('blocks simultaneous replay of the same ID while a no-op save is pending', async () => {
+  it('blocks simultaneous edits of the same script while a no-op save is pending', async () => {
     const f = await fixture();
-    const ids = await f.call('gen_apply_id', { id: 1, ranges: [{ start_line: 4, end_line: 4 }] });
+    const read = await f.call('scripts_get', { id: 1 });
     let release!: () => void;
     f.control.delayWrite = new Promise<void>(resolve => { release = resolve; });
-    const args = { id: 1, expected_revision: revision(ids.text), diff: diff(`[apply_id:${applyId(ids.text)}]`, 'const x = 1;') };
+    const args = { id: 1, expected_revision: revision(read.text), diff: diff('const x = 1;', 'const x = 1;') };
     const first = f.call('apply_diff', args);
     const second = await f.call('apply_diff', args);
     expect(second.isError).toBe(true);
@@ -145,14 +141,16 @@ describe('server-rechecked source saves through the original extension API', () 
     expect(f.writes).toHaveLength(1);
   });
 
-  it('retires dispatched IDs on uncertain feedback without replaying a save', async () => {
+  it('reports uncertain feedback without automatically replaying a dispatched save', async () => {
     const f = await fixture();
-    const ids = await f.call('gen_apply_id', { id: 1, ranges: [{ start_line: 4, end_line: 4 }] });
-    const args = { id: 1, expected_revision: revision(ids.text), diff: diff(`[apply_id:${applyId(ids.text)}]`, 'const x = 1;') };
+    const read = await f.call('scripts_get', { id: 1 });
+    const args = { id: 1, expected_revision: revision(read.text), diff: diff('const x = 1;', 'const x = 3;') };
     f.control.failAfterWrite = true;
-    expect((await f.call('apply_diff', args)).text).toContain('outcome may be uncertain');
-    f.control.failAfterWrite = false;
-    expect((await f.call('apply_diff', args)).isError).toBe(true);
+    const result = await f.call('apply_diff', args);
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain('outcome may be uncertain');
+    expect(result.text).toContain('Re-read before any retry');
+    expect(f.code).toContain('const x = 3;');
     expect(f.writes).toHaveLength(1);
   });
 });

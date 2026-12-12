@@ -104,7 +104,6 @@ Exposing the server beyond localhost (`--host 0.0.0.0`) is your responsibility; 
 | `scripts_list` | List scripts (id, name, namespace, version, enabled, matches). | read-only | 2.49.5 |
 | `scripts_get` | Read complete numbered source as one plain-text response by default, with optional inclusive line ranges and a content revision. | read-only | 2.49.5 |
 | `regex_search` | Search complete installed source using isolated JavaScript RegExp execution, with no execution deadline. | read-only | local server |
-| `gen_apply_id` | Create connection-scoped, single-use exact source-range IDs. | read-only | local server |
 | `apply_diff` | Validate exact SEARCH/REPLACE blocks and re-read source, then save once through original `scripts_write`. Not atomic. | destructive | local server; existing extension |
 | `line_replace` | Validate original line ranges and revision, re-read source, then save once through original `scripts_write`. Not atomic. | destructive | local server; existing extension |
 | `scripts_write` | Create or update a script from source code. With `id` it updates that script; without `id` it matches by `@name` and `@namespace`, or creates a new one. Returns whether it was created. | idempotent | 2.49.5 |
@@ -123,7 +122,7 @@ Exposing the server beyond localhost (`--host 0.0.0.0`) is your responsibility; 
 
 The tab tools (`tabs_list`, `tab_scripts`, `tab_reload`, `script_logs`, `script_handlers`, `script_call`, `script_results`) also need the user to grant a tab first. A grant is created explicitly in the Violentmonkey dashboard, lives in extension memory, and is revoked when its tab closes. Calling a tab tool on a tab that is not granted fails with `403`. `tab_reload` is a plain reload, not navigation. See [docs/contract.md](docs/contract.md) for the full contract.
 
-Wire schemas live in [`packages/protocol`](packages/protocol). Local source-tool inputs and presentation are defined in [`source-tools.ts`](packages/server/src/source-tools.ts). See [Local source tools](docs/source-tools.md) for exact matching, line endings, revision/ID lifetime, limits, and save safety.
+Wire schemas live in [`packages/protocol`](packages/protocol). Local source-tool inputs and presentation are defined in [`source-tools.ts`](packages/server/src/source-tools.ts). Use `line_replace` with `expected_revision` for long-range edits. See [Local source tools](docs/source-tools.md) for exact matching, line endings, revisions, limits, and save safety.
 
 In `--readonly` mode only read-only tools are exposed, which excludes `scripts_write`, `apply_diff`, `line_replace`, `scripts_set_enabled`, `scripts_delete`, `tab_reload` and `script_call`.
 

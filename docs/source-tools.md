@@ -50,17 +50,17 @@ A search is discovery, not permission to edit stale source. Read the relevant ra
 Both `apply_diff` and `line_replace` require:
 
 - Installed script `id`.
-- `expected_revision` copied from a source read or ID-generation response.
+- `expected_revision` copied from a `scripts_get` source read.
 - An existing extension supporting the original `scripts_get` and `scripts_write` tools. No extension update or new wire parameter is required.
 
 A batch is planned entirely against **one original source**. All blocks must validate, and a final source re-read must still exactly match, before one call to the existing `scripts_write({id,code})`. There is no draft store, fuzzy matching, whitespace repair, automatic relocation, or automatic tab reload. The re-read and save are separate operations: concurrent browser edits can still be overwritten in that gap. This server-only mode deliberately does not claim atomic save protection.
 
 ### Choose the shortest safe workflow
 
-- For a short edit with exact current source and its `Revision` already visible, make **one direct `apply_diff` call**. Put the literal original lines in SEARCH and pass that Revision as `expected_revision`. Do not add a `gen_apply_id` call or repeat a read unnecessarily.
+- For a short edit with exact current source and its `Revision` already visible, make **one direct `apply_diff` call**. Put the literal original lines in SEARCH and pass that Revision as `expected_revision`. Do not repeat a read unnecessarily.
 - If the source or Revision is missing or stale, first read it with `scripts_get`, which defaults to the complete source. Use an explicit range only for focused or oversized reads. Never guess original text, line numbers or revision.
 - Combine related nonoverlapping changes into one diff batch against the same original source.
-- `gen_apply_id` is optional, primarily for long or cumbersome original ranges. Pass its returned Revision as `expected_revision` and `[apply_id:ID]` as the entire SEARCH body.
+- For long ranges, use `line_replace` with the original inclusive line numbers and `expected_revision` from `scripts_get`.
 - A failed stale check requires refreshed evidence, not a blind retry. The server's internal final source re-read remains in place regardless of the number of model tool calls.
 
 ### SEARCH/REPLACE
@@ -75,7 +75,7 @@ A batch is planned entirely against **one original source**. All blocks must val
 
 SEARCH compares complete logical lines exactly, including indentation and Unicode. LF/CRLF in the diff are line separators, not part of the comparison text. A line hint must match at that exact original line; it never searches elsewhere on failure. Without a hint, exactly one matching location is required. Duplicate matches require a hint or more context.
 
-Headers accept six through eight angle brackets. The separator is exactly seven equals signs. Prefix a marker-looking source line by one backslash (before its indentation) to quote it; the quote is removed during parsing. An additional leading backslash quotes an existing escape before a marker. No XML entities are decoded. The first SEARCH header determines LF or CRLF diff framing; ambiguous mixed CRLF framing is rejected rather than stripping payload CR data. Empty SEARCH is rejected; use a generated ID to target an existing blank line. When a header includes both a line hint and an apply ID, the hint must agree with the saved range.
+Headers accept six through eight angle brackets. The separator is exactly seven equals signs. Prefix a marker-looking source line by one backslash (before its indentation) to quote it; the quote is removed during parsing. An additional leading backslash quotes an existing escape before a marker. No XML entities are decoded. The first SEARCH header determines LF or CRLF diff framing; ambiguous mixed CRLF framing is rejected rather than stripping payload CR data. Empty SEARCH is rejected; use `line_replace` with `expected_revision` to target an existing blank line.
 
 ### Original line ranges
 
@@ -91,37 +91,17 @@ Headers accept six through eight angle brackets. The separator is exactly seven 
 
 Ranges may be out of order but may not overlap. Empty content deletes the selected lines. At most 100 blocks are accepted. Unselected source remains unchanged. Replacement LF/CRLF breaks use CRLF if the old selected interval contains CRLF, otherwise LF. Nonempty replacement preserves an old terminal newline unless it already supplies one; originally unterminated EOF remains unterminated unless content explicitly adds a newline.
 
-### Opaque apply IDs
-
-```json
-{
-  "id": 1,
-  "ranges": [{ "start_line": 4, "end_line": 5 }]
-}
-```
-
-`gen_apply_id` returns an `apply_diff_id` and numbered original source for each range. Use the ID as the entire SEARCH body:
-
-```json
-{
-  "id": 1,
-  "expected_revision": "<returned Revision>",
-  "diff": "<<<<<<< SEARCH\n[apply_id:<returned ID>]\n=======\nreplacement source\n>>>>>>> REPLACE"
-}
-```
-
-IDs are scoped to the MCP connection, script ID, exact source revision, and original raw interval. Edits elsewhere invalidate the content revision too. Each ID may appear only once per batch. IDs are consumed after a known successful save, including a no-op; failed planning does not consume them. IDs used in a dispatched save are also retired on error because feedback can be uncertain. Re-read and generate new IDs rather than replaying that save. Concurrent incremental edits of the same script through one MCP connection are rejected while a save is in progress. Disconnect/replacement/server restart clears retained IDs. There is no silent TTL or eviction. Capacity is 1000 IDs and 8,000,000 retained source UTF-16 units per connection; exceeding it rejects the request.
-
 ## Safety and limits
 
 - Source strings are limited to 8,000,000 UTF-16 units.
 - Other tools retain their existing structured outputs. Source-tool inputs are strict JSON objects; unknown fields fail.
 - The server revalidates the extension connection, re-reads source immediately before saving, and compares the exact string with the planned before-source. A detected difference rejects the entire edit without dispatching a save.
+- Concurrent incremental edits of the same script through one MCP connection are rejected while a save is in progress.
 - Persistence uses only original `scripts_write({id,code})`. No conditional-write capability, extension patch, new persistence path, or draft store is installed.
 - **There is an accepted read/write race.** The unchanged extension cannot atomically enforce a precondition. Changes made after the final read and before/during the original save can be overwritten, including changes from another MCP connection. Avoid concurrent editing while saving.
 - Matching and batch planning are exact; this does not imply atomic storage publication, transactional metadata rollback, or same-content ABA detection. The success response explicitly says `Save guard: pre-save re-read only; not atomic`.
 - Save/disconnect/timeout feedback can be uncertain after dispatch. Never automatically retry a mutation with uncertain feedback. Re-read and reconcile actual state first.
 - No URL redaction is implemented. Original metadata and source remain user data.
-- First source indexing/hashing and full-source persistence are O(N); selected line-boundary and ID-map lookup are O(1), position lookup O(log L), edit sorting O(B log B), and output construction proportional to source/output size. Regex and unhinted matching are not O(1).
+- First source indexing/hashing and full-source persistence are O(N); selected line-boundary lookup is O(1), position lookup O(log L), edit sorting O(B log B), and output construction proportional to source/output size. Regex and unhinted matching are not O(1).
 
 Only the locally built MCP server needs to be activated. The existing browser extension remains unchanged. Building does not replace an already running npm-cache process. Normal MCP-client restart/reconnect and any fresh browser approval are separate activation steps.

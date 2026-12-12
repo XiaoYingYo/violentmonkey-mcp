@@ -16,16 +16,17 @@ describe('source tools over the actual MCP adapter', () => {
     expect((await f.call('scripts_get', { id: 1, extra: true })).isError).toBe(true);
   });
 
-  it('advertises direct short edits and optional ID workflow in actual tool descriptions', async () => {
+  it('advertises direct edits and revision-checked line ranges without an ID tool', async () => {
     const f = await fixture();
     const tools = new Map((await f.client.listTools()).tools.map(tool => [tool.name, tool]));
+    expect(tools.has('gen_apply_id')).toBe(false);
+    expect((await f.call('gen_apply_id', { id: 1, ranges: [{ start_line: 4, end_line: 4 }] })).isError).toBe(true);
     expect(tools.get('apply_diff')?.description).toContain('Prefer a single direct call for short edits');
     expect(tools.get('apply_diff')?.description).toContain('never guess');
-    expect(tools.get('apply_diff')?.description).toContain('gen_apply_id');
     expect(tools.get('apply_diff')?.description).toContain('expected_revision');
-    expect(tools.get('gen_apply_id')?.description).toContain('Optional helper for long or cumbersome SEARCH ranges');
-    expect(tools.get('gen_apply_id')?.description).toContain('[apply_id:ID] alone in the SEARCH body');
-    expect(tools.get('scripts_get')?.description).toContain('no apply ID is required');
+    expect(tools.get('apply_diff')?.description).toContain('For long ranges, use line_replace');
+    expect(tools.get('line_replace')?.description).toContain('Requires expected_revision from scripts_get');
+    expect(tools.get('line_replace')?.inputSchema.required).toContain('expected_revision');
     expect(tools.get('scripts_get')?.description).toContain('By default, return the complete source');
     expect(f.writes).toEqual([]);
   });
@@ -81,23 +82,27 @@ describe('source tools over the actual MCP adapter', () => {
     expect(f.writes).toEqual([]);
   });
 
-  it('generates all requested IDs only after validating every range', async () => {
-    const f = await fixture();
-    const result = await f.call('gen_apply_id', { id: 1, ranges: [{ start_line: 4, end_line: 4 }] });
-    expect(result.isError).not.toBe(true);
-    expect(result.text).toMatch(/apply_diff_id: [a-f0-9-]{36}/);
-    expect(result.text).toContain('4 | const x = 1;');
-    expect((await f.call('gen_apply_id', { id: 1, ranges: [
-      { start_line: 4, end_line: 4 }, { start_line: 9, end_line: 9 },
-    ] })).isError).toBe(true);
+  it('requires a source revision for long line-range edits', async () => {
+    const code = Array.from({ length: 500 }, (_, i) => `line${i + 1}`).join('\n');
+    const f = await fixture({ code });
+    const read = await f.call('scripts_get', { id: 1, start_line: 100, end_line: 400 });
+    const blocks = [{ start_line: 100, end_line: 400, content: 'replacement' }];
+    expect((await f.call('line_replace', { id: 1, blocks })).isError).toBe(true);
     expect(f.writes).toEqual([]);
+    const expected_revision = /Revision: ([a-f0-9]{64})/.exec(read.text)![1]!;
+    const result = await f.call('line_replace', { id: 1, expected_revision, blocks });
+    expect(result.isError).not.toBe(true);
+    expect(f.code).toBe(code.split('\n').slice(0, 99).join('\n') + '\nreplacement\n' +
+      code.split('\n').slice(400).join('\n'));
+    expect(f.writes).toHaveLength(1);
   });
 
   it('does not enable derived tools when scripts_get is unsupported', async () => {
     const f = await fixture();
     f.connectExtension(['scripts_write']);
     const names = (await f.client.listTools()).tools.map(tool => tool.name);
-    expect(names).not.toContain('gen_apply_id');
+    expect(names).not.toContain('apply_diff');
+    expect(names).not.toContain('line_replace');
     expect(names).not.toContain('regex_search');
     expect((await f.call('regex_search', { id: 1, pattern: '.' })).isError).toBe(true);
   });

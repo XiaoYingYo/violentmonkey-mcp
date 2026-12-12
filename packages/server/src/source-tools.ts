@@ -1,25 +1,20 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { ErrorCode, ToolCallError } from '@violentmonkey/mcp-protocol';
 import type { Session } from './session';
 import { SourceText, invalid, conflict, MAX_OUTPUT_LENGTH } from './source-text';
 import { SourceSearch } from './source-search';
-import { parseDiff, planDiff, type ApplySnapshot } from './source-edit';
+import { parseDiff, planDiff } from './source-edit';
 
 const id = z.number().int().positive().describe('Installed script ID from scripts_list');
 const line = z.number().int().positive();
 const range = z.strictObject({ start_line: line, end_line: line });
-const revision = z.string().regex(/^[a-f0-9]{64}$/).describe('Exact Revision from scripts_get or gen_apply_id');
+const revision = z.string().regex(/^[a-f0-9]{64}$/).describe('Exact Revision from scripts_get');
 
 export const sourceInputs = {
   scripts_get: z.strictObject({
     id,
     start_line: line.optional().describe('First source line, inclusive; default 1'),
     end_line: line.optional().describe('Last source line, inclusive; default end of source'),
-  }),
-  gen_apply_id: z.strictObject({
-    id,
-    ranges: z.array(range).min(1).max(100).describe('Original one-based inclusive source ranges'),
   }),
   regex_search: z.strictObject({
     id,
@@ -34,8 +29,8 @@ export const sourceInputs = {
     id, expected_revision: revision,
     diff: z.string().min(1).max(8_000_000).describe(
       'Complete SEARCH/REPLACE blocks: <<<<<<< SEARCH[:line], =======, >>>>>>> REPLACE. ' +
-      'For short edits, use exact whole-line source directly as SEARCH. For long ranges, optionally call gen_apply_id and use only ' +
-      '[apply_id:ID] as SEARCH, with its returned Revision as expected_revision. Quote marker-looking source lines with a leading backslash.',
+      'Use exact whole-line source as SEARCH and the Revision from scripts_get as expected_revision. ' +
+      'For long ranges, use line_replace. Quote marker-looking source lines with a leading backslash.',
     ),
   }),
   line_replace: z.strictObject({
@@ -47,40 +42,32 @@ export const sourceInputs = {
 };
 
 export type SourceToolName = keyof typeof sourceInputs;
-export const localSourceNames = ['gen_apply_id', 'regex_search', 'apply_diff', 'line_replace'] as const;
+export const localSourceNames = ['regex_search', 'apply_diff', 'line_replace'] as const;
 export const sourceDescriptions: Record<SourceToolName, string> = {
   scripts_get: 'Read installed source as numbered plain text, with script ID, enabled state and Revision. ' +
     'By default, return the complete source; omit start_line/end_line for a full read. Use ranges only when a focused read is needed. ' +
-    'No duplicate structured source. For short edits, retain the Revision and exact source without display prefixes, then call apply_diff directly; no apply ID is required. ' +
+    'No duplicate structured source. For short edits, retain the Revision and exact source without display prefixes, then call apply_diff directly. ' +
     'LF and CRLF define lines; a terminal newline adds no extra line. Ranges past EOF and oversized output fail explicitly rather than silently truncating.',
-  gen_apply_id: 'Optional helper for long or cumbersome SEARCH ranges in apply_diff; not a required step before every edit. ' +
-    'For short edits with exact current source and Revision already available, prefer one direct apply_diff call instead. ' +
-    'Copy the returned Revision into expected_revision and put [apply_id:ID] alone in the SEARCH body. ' +
-    'Create single-use exact source-range IDs. IDs belong to this MCP connection and script revision, ' +
-    'expire on disconnect/replacement or server restart, and are consumed after successful save including no-ops. ' +
-    'At most 1000 IDs and 8,000,000 retained source UTF-16 units per connection; no silent eviction.',
   regex_search: 'Search the complete source of one installed userscript using JavaScript RegExp in an isolated worker. Returns plain text matches, ' +
     'captures and optional context with original one-based lines and zero-based UTF-16 columns. ' +
     'Supports JavaScript lookaround/backreferences, not Rust regex syntax. Source is never executed. ' +
     'Search is discovery, not write authorization. No execution timeout is imposed; complex patterns may run until completion or connection closure.',
   apply_diff: 'Apply exact whole-line SEARCH/REPLACE blocks against one original source revision and immediately save once through scripts_write. ' +
-    'Prefer a single direct call for short edits when exact current source and Revision are already available; do not generate IDs or re-read unnecessarily. ' +
+    'Prefer a single direct call for short edits when exact current source and Revision are already available; do not re-read unnecessarily. ' +
     'If source or Revision is missing or stale, read the source first; never guess. Combine related nonoverlapping changes in one diff batch. ' +
-    'For long or cumbersome SEARCH ranges, optionally call gen_apply_id, copy its Revision into expected_revision and put [apply_id:ID] alone in SEARCH. ' +
+    'Pass the Revision from scripts_get as expected_revision. For long ranges, use line_replace. ' +
     'No fuzzy/whitespace matching; an incorrect line hint never relocates. All blocks must succeed; ambiguous/overlapping/stale edits fail. ' +
     'Re-reads source before the original scripts_write. This is NOT atomic: concurrent browser edits can still race the save. ' +
     'No automatic tab reload. Never automatically retry uncertain save feedback.',
-  line_replace: 'Replace inclusive original source line ranges and immediately save once through scripts_write. ' +
-    'Requires expected_revision from a prior source read. All blocks must succeed; overlap/stale/out-of-EOF ranges fail. ' +
+  line_replace: 'Use for long ranges: replace inclusive original source line ranges and immediately save once through scripts_write. ' +
+    'Requires expected_revision from scripts_get. All blocks must succeed; overlap/stale/out-of-EOF ranges fail. ' +
     'Preserves untouched bytes and existing line termination; replacement newlines follow the selected range. ' +
     'Re-reads before scripts_write, but cannot prevent concurrent browser edits in the read/write gap. No automatic tab reload.',
 };
 
 export class SourceTools {
-  private snapshots = new Map<string, ApplySnapshot>();
   private search = new SourceSearch();
   private epoch: number;
-  private retainedLength = 0;
   private closed = false;
   private editing = new Set<number>();
 
@@ -91,16 +78,12 @@ export class SourceTools {
   reset() {
     if (this.epoch === this.session.epoch) return;
     this.epoch = this.session.epoch;
-    this.snapshots.clear();
-    this.retainedLength = 0;
     void this.search.close();
     this.search = new SourceSearch();
   }
 
   async dispose() {
     this.closed = true;
-    this.snapshots.clear();
-    this.retainedLength = 0;
     await this.search.close();
   }
 
@@ -128,37 +111,6 @@ export class SourceTools {
       source.numbered({ start_line: start, end_line: end });
   }
 
-  async generate(args: z.infer<typeof sourceInputs.gen_apply_id>) {
-    const { source, epoch } = await this.read(args.id);
-    if (!source.code) invalid('Empty source has no original lines to snapshot.');
-    if (this.snapshots.size + args.ranges.length > 1000) invalid('Apply ID capacity reached. Reconnect to clear retained IDs.');
-    const entries = args.ranges.map(range => {
-      const interval = source.interval(range);
-      return {
-        id: randomUUID(),
-        snapshot: { ...range, scriptId: args.id, revision: source.revision, raw: source.code.slice(interval.start, interval.end) },
-        numbered: source.numbered(range),
-      };
-    });
-    const addedLength = entries.reduce((length, entry) => length + entry.snapshot.raw.length, 0);
-    if (this.retainedLength + addedLength > 8_000_000) invalid('Apply ID source budget reached. Reconnect to clear retained IDs.');
-    const text = `Script ID: ${args.id}\nRevision: ${source.revision}\n\n` +
-      entries.map(entry => `apply_diff_id: ${entry.id}\n${entry.numbered}`).join('\n\n');
-    if (text.length > MAX_OUTPUT_LENGTH) invalid('Generated output is too large. Request smaller ranges.');
-    this.checkEpoch(epoch);
-    for (const entry of entries) this.snapshots.set(entry.id, entry.snapshot);
-    this.retainedLength += addedLength;
-    return text;
-  }
-
-  private retire(ids: string[]) {
-    for (const id of ids) {
-      const snapshot = this.snapshots.get(id);
-      if (snapshot) this.retainedLength -= snapshot.raw.length;
-      this.snapshots.delete(id);
-    }
-  }
-
   async edit(name: 'apply_diff' | 'line_replace', input: unknown) {
     const args = name === 'apply_diff' ? sourceInputs.apply_diff.parse(input) : sourceInputs.line_replace.parse(input);
     if (this.editing.has(args.id)) conflict('Another edit for this script is in progress. Re-read after it finishes.');
@@ -168,10 +120,10 @@ export class SourceTools {
       const { source, epoch } = current;
       if (source.revision !== args.expected_revision) conflict('Source revision changed. Read it again before editing.');
       const plan = 'diff' in args
-        ? planDiff(source, args.id, parseDiff(args.diff), this.snapshots)
+        ? planDiff(source, parseDiff(args.diff))
         : {
           code: source.replace(args.blocks.map(block => source.lineEdit(block, block.content))),
-          used: [] as string[], count: args.blocks.length,
+          count: args.blocks.length,
         };
       const latest = await this.read(args.id);
       this.checkEpoch(epoch);
@@ -186,13 +138,11 @@ export class SourceTools {
           throw new ToolCallError(ErrorCode.BadResponse, 'Unexpected script identity after save.');
         }
       } catch (error) {
-        // A transport/storage error may arrive after publication. Never allow blind ID replay.
-        this.retire(plan.used);
+        // A transport/storage error may arrive after publication. Never blindly retry the save.
         const code = error instanceof ToolCallError ? error.code : ErrorCode.Internal;
         const message = error instanceof Error ? error.message : String(error);
         throw new ToolCallError(code, `${message} Save was dispatched; outcome may be uncertain. Re-read before any retry.`);
       }
-      this.retire(plan.used);
       const after = new SourceText(plan.code);
       return `Status: saved\nScript ID: ${args.id}\nBlocks: ${plan.count}\n` +
         `Revision: ${after.revision}\nChanged: ${plan.code !== source.code}\n` +

@@ -93,10 +93,6 @@ export function createMcpServer(session: Session, options: McpOptions) {
 
   const local = [
     {
-      name: 'gen_apply_id', input: sourceInputs.gen_apply_id, write: false,
-      run: (args: unknown) => source.generate(sourceInputs.gen_apply_id.parse(args)),
-    },
-    {
       name: 'regex_search', input: sourceInputs.regex_search, write: false,
       run: (args: unknown) => source.find(sourceInputs.regex_search.parse(args)),
     },

@@ -1,4 +1,4 @@
-import { SourceText, invalid, conflict, type LineRange, type SourceEdit } from './source-text';
+import { SourceText, invalid, conflict, type SourceEdit } from './source-text';
 
 export interface DiffBlock {
   line?: number;
@@ -31,7 +31,7 @@ export function parseDiff(diff: string): DiffBlock[] {
       state = 2;
     } else if (/^>{6,8} REPLACE$/.test(marker)) {
       if (state !== 2) invalid('Invalid REPLACE marker order.');
-      if (!search.join('\n')) invalid('SEARCH must not be empty. Use an apply_id for a blank line.');
+      if (!search.join('\n')) invalid('SEARCH must not be empty. Use line_replace for a blank line.');
       blocks.push({ line: hint, search: search.join('\n'), replacement: replacement.join('\n') });
       if (blocks.length > 100) invalid('A diff may contain at most 100 blocks.');
       search = [];
@@ -49,20 +49,8 @@ export function parseDiff(diff: string): DiffBlock[] {
   return blocks;
 }
 
-export interface ApplySnapshot extends LineRange {
-  scriptId: number;
-  revision: string;
-  raw: string;
-}
-
-export function planDiff(
-  source: SourceText,
-  scriptId: number,
-  blocks: DiffBlock[],
-  snapshots: ReadonlyMap<string, ApplySnapshot>,
-) {
+export function planDiff(source: SourceText, blocks: DiffBlock[]) {
   const edits: SourceEdit[] = [];
-  const used = new Set<string>();
   // Intern complete lines once so repeated-prefix matching compares integer identities.
   const tokens = new Map<string, number>();
   const token = (text: string) => {
@@ -75,21 +63,6 @@ export function planDiff(
   };
   let haystack: number[] | undefined;
   for (const block of blocks) {
-    const reference = /^\[apply_id:([a-zA-Z0-9-]+)\]$/.exec(block.search);
-    if (reference) {
-      const id = reference[1]!;
-      if (used.has(id)) invalid('An apply_id cannot be used twice in one batch.');
-      const snapshot = snapshots.get(id);
-      if (!snapshot || snapshot.scriptId !== scriptId) conflict('apply_id is missing, consumed, or belongs to another script.');
-      if (snapshot.revision !== source.revision) conflict('apply_id source changed. Read the source and generate a new ID.');
-      if (block.line !== undefined && block.line !== snapshot.start_line) conflict('SEARCH line hint disagrees with apply_id range.');
-      const interval = source.interval(snapshot);
-      if (source.code.slice(interval.start, interval.end) !== snapshot.raw) conflict('apply_id content no longer matches.');
-      edits.push(source.lineEdit(snapshot, block.replacement));
-      used.add(id);
-      continue;
-    }
-    if (block.search.includes('[apply_id:')) invalid('An apply_id must occupy the entire SEARCH body.');
     const needle = block.search.split('\n');
     const exact = (index: number) => index >= 0 && index + needle.length <= source.lineCount
       && needle.every((line, offset) => source.line(index + offset + 1) === line);
@@ -121,5 +94,5 @@ export function planDiff(
       start_line: index + 1, end_line: index + needle.length,
     }, block.replacement));
   }
-  return { code: source.replace(edits), used: [...used], count: blocks.length };
+  return { code: source.replace(edits), count: blocks.length };
 }
