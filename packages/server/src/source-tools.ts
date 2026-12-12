@@ -4,6 +4,7 @@ import type { Session } from './session';
 import { SourceText, invalid, conflict, MAX_OUTPUT_LENGTH, MAX_SOURCE_LENGTH } from './source-text';
 import { SourceSearch } from './source-search';
 import { planEdits } from './source-edit';
+import { formatChangedLines } from './source-changes';
 
 const id = z.number().int().positive().describe('Installed script ID from scripts_list');
 const line = z.number().int().positive();
@@ -28,8 +29,8 @@ export const sourceInputs = {
   apply_diff: z.strictObject({
     id, expected_revision: revision,
     edits: z.array(z.strictObject({
-      old: z.string().min(1).max(MAX_SOURCE_LENGTH).describe('Exact nonempty source substring, including any intended line endings'),
-      new: z.string().max(MAX_SOURCE_LENGTH).describe('Literal replacement; empty deletes the matched substring. No newline normalization or extra unescaping.'),
+      old: z.string().min(1).max(MAX_SOURCE_LENGTH).describe('Exact nonempty source substring after CRLF/CR line breaks are normalized to LF'),
+      new: z.string().max(MAX_SOURCE_LENGTH).describe('Literal replacement with CRLF/CR normalized to LF; empty deletes the matched substring. No extra unescaping.'),
       replaceAll: z.boolean().default(false).describe('Replace all left-to-right nonoverlapping occurrences; otherwise old must occur exactly once'),
     })).min(1).max(100).describe('Edits against one original source revision; overlapping replacements fail the entire batch'),
   }),
@@ -47,24 +48,29 @@ export const sourceDescriptions: Record<SourceToolName, string> = {
   scripts_get: 'Read installed source as numbered plain text, with script ID, enabled state and Revision. ' +
     'By default, return the complete source; omit start_line/end_line for a full read. Use ranges only when a focused read is needed. ' +
     'No duplicate structured source. For short edits, retain the Revision and exact source without display prefixes, then call apply_diff directly. ' +
-    'LF and CRLF define lines; a terminal newline adds no extra line. Ranges past EOF and oversized output fail explicitly rather than silently truncating.',
+    'Source line breaks are normalized from CRLF/CR to LF; Revision still identifies the raw installed source. ' +
+    'A terminal newline adds no extra line. Ranges past EOF and oversized output fail explicitly rather than silently truncating.',
   regex_search: 'Search the complete source of one installed userscript using JavaScript RegExp in an isolated worker. Returns plain text matches, ' +
-    'captures and optional context with original one-based lines and zero-based UTF-16 columns. ' +
+    'captures and optional context with one-based lines and zero-based UTF-16 columns in LF-normalized source. ' +
     'Supports JavaScript lookaround/backreferences, not Rust regex syntax. Source is never executed. ' +
     'Search is discovery, not write authorization. No execution timeout is imposed; complex patterns may run until completion or connection closure.',
   apply_diff: 'Apply structured edits [{old,new,replaceAll?}] against one original source revision and immediately save once through scripts_write. ' +
     'Prefer a single direct call for short edits when exact current source and Revision are already available; do not re-read unnecessarily. ' +
     'If source or Revision is missing or stale, read the source first; never guess. Pass the Revision from scripts_get as expected_revision. ' +
-    'old is a nonempty exact substring, including whitespace and line endings, and must occur exactly once unless replaceAll is true. ' +
+    'Source and old/new line breaks are normalized from CRLF/CR to LF, and saved source uses LF. ' +
+    'old is a nonempty exact substring after that normalization and must occur exactly once unless replaceAll is true. ' +
     'replaceAll replaces left-to-right nonoverlapping occurrences. All edits use the original source, not earlier replacement results. ' +
-    'new is literal: preserve quotes, backslashes, LF/CRLF and trailing blank lines; do not add, normalize or double-unescape newlines. ' +
+    'new is literal apart from LF normalization: preserve quotes, backslashes, trailing blank lines and EOF newline presence; do not double-unescape or add newlines. ' +
     'No diff markers, regex replacement syntax or line hints. For long ranges, use line_replace. ' +
     'At most 100 edits and 100000 expanded replacements; missing/ambiguous/overlapping/stale or over-budget edits fail the whole batch. ' +
     'Re-reads source before the original scripts_write. This is NOT atomic: concurrent browser edits can still race the save. ' +
+    'Returns affected complete lines with new line numbers; deletion previews include nearby context and oversized previews are explicitly truncated. ' +
     'No automatic tab reload. Never automatically retry uncertain save feedback.',
   line_replace: 'Use for long ranges: replace inclusive original source line ranges and immediately save once through scripts_write. ' +
     'Requires expected_revision from scripts_get. All blocks must succeed; overlap/stale/out-of-EOF ranges fail. ' +
-    'Preserves untouched bytes and existing line termination; replacement newlines follow the selected range. ' +
+    'Source and replacement CRLF/CR line breaks are normalized to LF, and saved source uses LF. ' +
+    'Preserves unselected LF-normalized text; nonempty content retains an existing terminal newline for the selected range. ' +
+    'Returns affected complete lines with new line numbers; deletion previews include nearby context and oversized previews are explicitly truncated. ' +
     'Re-reads before scripts_write, but cannot prevent concurrent browser edits in the read/write gap. No automatic tab reload.',
 };
 
@@ -122,15 +128,22 @@ export class SourceTools {
       const current = await this.read(args.id);
       const { source, epoch } = current;
       if (source.revision !== args.expected_revision) conflict('Source revision changed. Read it again before editing.');
-      const plan = 'edits' in args
-        ? planEdits(source, args.edits)
-        : {
-          code: source.replace(args.blocks.map(block => source.lineEdit(block, block.content))),
-          count: args.blocks.length,
-        };
+      let plan;
+      if ('edits' in args) {
+        plan = planEdits(source, args.edits);
+      } else {
+        const edits = args.blocks.map(block => source.lineEdit(block, block.content));
+        plan = { code: source.replace(edits), count: args.blocks.length, edits };
+      }
+      const after = new SourceText(plan.code);
+      const summary = `Status: saved\nScript ID: ${args.id}\nBlocks: ${plan.count}\n` +
+        `Revision: ${after.revision}\nChanged: ${plan.code !== current.script.code}\n` +
+        `Save guard: pre-save re-read only; not atomic\nTab reload: not requested`;
+      const response = summary + '\n\n' +
+        formatChangedLines(source, after, plan.edits, MAX_OUTPUT_LENGTH - summary.length - 2);
       const latest = await this.read(args.id);
       this.checkEpoch(epoch);
-      if (latest.source.code !== source.code) conflict('Source changed during edit planning. Read it again before editing.');
+      if (latest.script.code !== current.script.code) conflict('Source changed during edit planning. Read it again before editing.');
       // Original extension API has no atomic precondition. A browser writer can still race this dispatch.
       try {
         const result = await this.session.callTool('scripts_write', {
@@ -146,10 +159,7 @@ export class SourceTools {
         const message = error instanceof Error ? error.message : String(error);
         throw new ToolCallError(code, `${message} Save was dispatched; outcome may be uncertain. Re-read before any retry.`);
       }
-      const after = new SourceText(plan.code);
-      return `Status: saved\nScript ID: ${args.id}\nBlocks: ${plan.count}\n` +
-        `Revision: ${after.revision}\nChanged: ${plan.code !== source.code}\n` +
-        `Save guard: pre-save re-read only; not atomic\nTab reload: not requested`;
+      return response;
     } finally {
       this.editing.delete(args.id);
     }

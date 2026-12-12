@@ -21,6 +21,7 @@ describe('server-rechecked source saves through the original extension API', () 
     expect(f.writes).toEqual([{ id: 1, code: before.replace('= 1;', '= 10;').replace('= 2;', '= 20;') }]);
     expect(result.text).toContain('Save guard: pre-save re-read only; not atomic');
     expect(f.code).toContain('const x = 10;\nconst x2 = 20;');
+    expect(result.text).toContain('4 | const x = 10;\n5 | const x2 = 20;');
   });
 
   it('rejects stale revisions, overlap, missing or malformed later blocks before dispatch', async () => {
@@ -169,8 +170,8 @@ describe('server-rechecked source saves through the original extension API', () 
   it('persists both reviewer blank-line examples exactly through the actual MCP adapter', async () => {
     for (const eol of ['\n', '\r\n']) {
       for (const [replacement, expected] of [
-        [`b${eol}`, `a${eol}b${eol}${eol}c${eol}`],
-        ['', `a${eol}${eol}c${eol}`],
+        [`b${eol}`, 'a\nb\n\nc\n'],
+        ['', 'a\n\nc\n'],
       ]) {
         const f = await fixture({ code: `a${eol}b${eol}c${eol}` });
         const read = await f.call('scripts_get', { id: 1 });
@@ -196,8 +197,123 @@ describe('server-rechecked source saves through the original extension API', () 
       id: 1, expected_revision: revision(read.text), edits: [{ old, new: replacement }],
     })));
     expect(result.isError).not.toBe(true);
-    expect(f.code).toBe(replacement);
+    expect(f.code).toBe("\"quoted\"\\literal\\n$&$`$'$$\n");
     expect(f.writes).toHaveLength(1);
+  });
+
+  it('normalizes CRLF source and inputs before matching and saves only LF for both edit tools', async () => {
+    for (const input of [
+      { edits: [{ old: 'a\nb', new: 'a1\r\nb1' }], expected: 'a1\nb1\nc\n' },
+      { edits: [{ old: 'b', new: 'b1\nb2' }], expected: 'a\nb1\nb2\nc\n' },
+      { blocks: [{ start_line: 2, end_line: 2, content: 'b1\r\nb2' }], expected: 'a\nb1\nb2\nc\n' },
+    ]) {
+      const f = await fixture({ code: 'a\r\nb\r\nc\r\n' });
+      const read = await f.call('scripts_get', { id: 1 });
+      expect(read.text).toContain('1 | a\n2 | b\n3 | c');
+      expect(read.text).not.toContain('\r');
+      expect(f.code).toBe('a\r\nb\r\nc\r\n');
+      const result = await f.call('edits' in input ? 'apply_diff' : 'line_replace', {
+        id: 1, expected_revision: revision(read.text),
+        ...'edits' in input ? { edits: input.edits } : { blocks: input.blocks },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(f.code).toBe(input.expected);
+      expect(f.writes).toEqual([{ id: 1, code: input.expected }]);
+      expect(result.text).toContain('Changed: true');
+      expect(revision(result.text)).toBe(revision((await f.call('scripts_get', { id: 1 })).text));
+    }
+  });
+
+  it('reports normalization-only saves as changed without adding an EOF newline', async () => {
+    const f = await fixture({ code: 'a\r\nb' });
+    const read = await f.call('scripts_get', { id: 1 });
+    const first = await f.call('apply_diff', {
+      id: 1, expected_revision: revision(read.text), edits: [{ old: 'b', new: 'b' }],
+    });
+    expect(first.isError).not.toBe(true);
+    expect(first.text).toContain('Changed: true');
+    expect(f.code).toBe('a\nb');
+    expect(revision(first.text)).not.toBe(revision(read.text));
+    const second = await f.call('apply_diff', {
+      id: 1, expected_revision: revision(first.text), edits: [{ old: 'b', new: 'b' }],
+    });
+    expect(second.isError).not.toBe(true);
+    expect(second.text).toContain('Changed: false');
+  });
+
+  it('detects newline-only external changes before planning or during the final raw-source read', async () => {
+    for (const phase of ['before planning', 'final read']) {
+      for (const name of ['apply_diff', 'line_replace']) {
+        const f = await fixture({ code: 'a\r\nb\r\n' });
+        const read = await f.call('scripts_get', { id: 1 });
+        if (phase === 'before planning') f.code = 'a\nb\n';
+        else f.control.beforeRead = count => { if (count === 3) f.code = 'a\nb\n'; };
+        const result = await f.call(name, {
+          id: 1, expected_revision: revision(read.text),
+          ...name === 'apply_diff'
+            ? { edits: [{ old: 'b', new: 'B' }] }
+            : { blocks: [{ start_line: 2, end_line: 2, content: 'B' }] },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain(phase === 'before planning' ? 'revision changed' : 'changed during edit planning');
+        expect(f.writes).toEqual([]);
+        expect(f.code).toBe('a\nb\n');
+      }
+    }
+  });
+
+  it('returns post-edit line numbers without an extra extension read', async () => {
+    const f = await fixture({ code: 'a\nb\nc\nd\n' });
+    let reads = 0;
+    f.control.beforeRead = count => { reads = count; };
+    const read = await f.call('scripts_get', { id: 1 });
+    const result = await f.call('apply_diff', {
+      id: 1, expected_revision: revision(read.text),
+      edits: [{ old: 'd', new: 'D' }, { old: 'b\n', new: 'B1\nB2\n' }],
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.text).toContain('2 | B1\n3 | B2\n...\n5 | D');
+    expect(reads).toBe(3); // Public read, planning read, final pre-save read only.
+    expect(f.writes).toHaveLength(1);
+  });
+
+  it('reports oversized changed-line previews without failing or replaying a successful save', async () => {
+    for (const name of ['apply_diff', 'line_replace']) {
+      const f = await fixture({ code: 'x' });
+      const read = await f.call('scripts_get', { id: 1 });
+      const content = 'a'.repeat(120_000);
+      const result = await f.call(name, {
+        id: 1, expected_revision: revision(read.text),
+        ...name === 'apply_diff'
+          ? { edits: [{ old: 'x', new: content }] }
+          : { blocks: [{ start_line: 1, end_line: 1, content }] },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.text).toContain('Status: saved');
+      expect(result.text).toContain('1 | a');
+      expect(result.text).toContain('Changed lines truncated: true');
+      expect(result.text.length).toBeLessThanOrEqual(100_000);
+      expect(f.code).toBe(content);
+      expect(f.writes).toHaveLength(1);
+    }
+  });
+
+  it('returns deletion context and identifies normalization-only textual no-ops', async () => {
+    const f = await fixture({ code: 'a\r\nb\r\nc\r\n' });
+    const read = await f.call('scripts_get', { id: 1 });
+    const deleted = await f.call('line_replace', {
+      id: 1, expected_revision: revision(read.text), blocks: [{ start_line: 2, end_line: 2, content: '' }],
+    });
+    expect(deleted.isError).not.toBe(true);
+    expect(deleted.text).toContain('2 | c');
+    f.code = 'a\r\nc\r\n';
+    const rawRead = await f.call('scripts_get', { id: 1 });
+    const normalized = await f.call('apply_diff', {
+      id: 1, expected_revision: revision(rawRead.text), edits: [{ old: 'a', new: 'a' }],
+    });
+    expect(normalized.isError).not.toBe(true);
+    expect(normalized.text).toContain('Changed: true');
+    expect(normalized.text).toContain('Changed lines: none (text unchanged after LF normalization).');
   });
 
   it('rejects ambiguous or overlapping batches before saving, and saves replaceAll once', async () => {

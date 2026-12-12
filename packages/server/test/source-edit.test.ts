@@ -4,35 +4,48 @@ import { MAX_SOURCE_LENGTH, SourceText } from '../src/source-text';
 
 describe('exact substring edits', () => {
   it('distinguishes added blank lines, blank replacements and deletion for LF and CRLF', () => {
-    for (const eol of ['\n', '\r\n']) {
+    for (const eol of ['\n', '\r\n', '\r']) {
       const source = new SourceText(`a${eol}b${eol}c${eol}`);
       for (const [old, replacement, expected] of [
-        ['b', `b${eol}`, `a${eol}b${eol}${eol}c${eol}`],
-        ['b', '', `a${eol}${eol}c${eol}`],
-        [`b${eol}`, `b${eol}${eol}`, `a${eol}b${eol}${eol}c${eol}`],
-        [`b${eol}`, eol, `a${eol}${eol}c${eol}`],
-        [`b${eol}`, '', `a${eol}c${eol}`],
-        [`b${eol}`, `b${eol}${eol}${eol}`, `a${eol}b${eol}${eol}${eol}c${eol}`],
+        ['b', `b${eol}`, 'a\nb\n\nc\n'],
+        ['b', '', 'a\n\nc\n'],
+        [`b${eol}`, `b${eol}${eol}`, 'a\nb\n\nc\n'],
+        [`b${eol}`, eol, 'a\n\nc\n'],
+        [`b${eol}`, '', 'a\nc\n'],
+        [`b${eol}`, `b${eol}${eol}${eol}`, 'a\nb\n\n\nc\n'],
       ]) {
         expect(planEdits(source, [{ old: old!, new: replacement! }]).code).toBe(expected);
       }
     }
   });
 
-  it('preserves exact replacement endings, including mixed endings, lone CR and EOF', () => {
-    expect(planEdits(new SourceText('a\r\nb\r\nc'), [{ old: 'b\r\n', new: 'B\n\n' }]).code).toBe('a\r\nB\n\nc');
-    for (const replacement of ['', 'y', 'y\n', 'y\r\n', 'y\n\n', '\n', '\r']) {
-      expect(planEdits(new SourceText('x'), [{ old: 'x', new: replacement }]).code).toBe(replacement);
+  it('normalizes source and edit line breaks without changing blank-line counts or EOF presence', () => {
+    expect(planEdits(new SourceText('a\r\nb\r\nc'), [{ old: 'b\r\n', new: 'B\n\n' }]).code).toBe('a\nB\n\nc');
+    for (const [replacement, expected] of [
+      ['', ''], ['y', 'y'], ['y\n', 'y\n'], ['y\r\n', 'y\n'],
+      ['y\n\n', 'y\n\n'], ['\n', '\n'], ['\r', '\n'],
+    ]) {
+      expect(planEdits(new SourceText('x'), [{ old: 'x', new: replacement! }]).code).toBe(expected);
     }
     expect(planEdits(new SourceText('x\n'), [{ old: 'x\n', new: 'y' }]).code).toBe('y');
-    expect(planEdits(new SourceText('x\r'), [{ old: 'x\r', new: 'y\r' }]).code).toBe('y\r');
+    expect(planEdits(new SourceText('x\r'), [{ old: 'x\r', new: 'y\r' }]).code).toBe('y\n');
+  });
+
+  it('matches LF old across CRLF source and never introduces mixed line endings', () => {
+    const source = new SourceText('a\r\nb\r\nc\r\n');
+    expect(planEdits(source, [{ old: 'a\nb', new: 'A\r\nB' }]).code).toBe('A\nB\nc\n');
+    expect(planEdits(source, [{ old: 'b', new: 'b1\nb2' }]).code).toBe('a\nb1\nb2\nc\n');
+    expect(planEdits(source, [{ old: 'a\r\nb', new: 'A\rB' }]).code).toBe('A\nB\nc\n');
+    const duplicates = new SourceText('a\r\na\n');
+    expect(() => planEdits(duplicates, [{ old: 'a\r\n', new: 'x' }])).toThrow(/ambiguous/);
+    expect(planEdits(duplicates, [{ old: 'a\r\n', new: 'x\r\n', replaceAll: true }]).code).toBe('x\nx\n');
   });
 
   it('supports edits within a line without whitespace normalization or fuzzy matching', () => {
     const source = new SourceText('const value = 10; // keep\n');
     expect(planEdits(source, [{ old: 'value = 10', new: 'value = 20' }]).code).toBe('const value = 20; // keep\n');
     expect(() => planEdits(source, [{ old: 'value=10', new: 'bad' }])).toThrow(/not found/);
-    expect(() => planEdits(new SourceText('b\r\n'), [{ old: 'b\n', new: 'bad' }])).toThrow(/not found/);
+    expect(planEdits(new SourceText('b\r\n'), [{ old: 'b\n', new: 'ok' }]).code).toBe('ok');
     expect(() => planEdits(source, [{ old: '', new: 'bad' }])).toThrow(/must not be empty/);
   });
 
@@ -81,7 +94,7 @@ describe('exact substring edits', () => {
 
   it('preserves BOM, Unicode and distinct lone surrogates without extra decoding', () => {
     const source = new SourceText('\ufeff中文😀\ud800\r\nend');
-    expect(planEdits(source, [{ old: '中文😀\ud800', new: '替换\ud801' }]).code).toBe('\ufeff替换\ud801\r\nend');
+    expect(planEdits(source, [{ old: '中文😀\ud800', new: '替换\ud801' }]).code).toBe('\ufeff替换\ud801\nend');
     expect(() => planEdits(source, [{ old: '中文😀\ud801', new: 'bad' }])).toThrow(/not found/);
   });
 

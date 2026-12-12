@@ -59,6 +59,25 @@ describe('source tools over the actual MCP adapter', () => {
     expect(f.writes).toEqual([]);
   });
 
+  it('reads and searches LF-normalized text while retaining a raw-source revision', async () => {
+    const f = await fixture({ code: 'a\r\nb\r\nc\r\n' });
+    const raw = f.code;
+    const read = await f.call('scripts_get', { id: 1 });
+    expect(read.text).toContain('1 | a\n2 | b\n3 | c');
+    expect(read.text).not.toContain('\r');
+    expect(f.code).toBe(raw);
+    const found = await f.call('regex_search', { id: 1, pattern: 'a\\nb' });
+    expect(found.isError).not.toBe(true);
+    expect(found.text).toContain('Match: 1:0-2:1');
+    expect(found.text).toContain('Text: "a\\nb"');
+    expect(found.text).not.toContain('\r');
+    f.code = 'a\nb\nc\n';
+    const normalizedRead = await f.call('scripts_get', { id: 1 });
+    const revision = (text: string) => /Revision: ([a-f0-9]{64})/.exec(text)![1]!;
+    expect(revision(normalizedRead.text)).not.toBe(revision(read.text));
+    expect(f.writes).toEqual([]);
+  });
+
   it('defaults to complete source and retains optional focused line ranges', async () => {
     const f = await fixture({ code: Array.from({ length: 1000 }, (_, i) => `line${i + 1}`).join('\n') });
     const first = await f.call('scripts_get', { id: 1 });

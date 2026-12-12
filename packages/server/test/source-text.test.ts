@@ -3,13 +3,22 @@ import { describe, expect, it } from 'vitest';
 import { SourceText } from '../src/source-text';
 import { SourceSearch, regexWorkerProgram, type SearchResult } from '../src/source-search';
 
-describe('raw source indexing', () => {
-  it('preserves mixed line endings, BOM, Unicode and lone CR without a phantom EOF line', () => {
+describe('LF-normalized source indexing', () => {
+  it('normalizes mixed line endings while preserving BOM and Unicode without a phantom EOF line', () => {
     const source = new SourceText('\ufeff中文\r\n😀\rx\n');
-    expect(source.lineCount).toBe(2);
-    expect(source.numbered({ start_line: 2, end_line: 2 })).toBe('2 | 😀\rx');
-    expect(source.position(7)).toEqual({ line: 2, column: 2 });
-    expect(source.replace([{ start: 5, end: 7, content: 'ok' }])).toBe('\ufeff中文\r\nok\rx\n');
+    expect(source.code).toBe('\ufeff中文\n😀\nx\n');
+    expect(source.lineCount).toBe(3);
+    expect(source.numbered({ start_line: 2, end_line: 2 })).toBe('2 | 😀');
+    expect(source.position(6)).toEqual({ line: 2, column: 2 });
+    expect(source.replace([{ start: 4, end: 6, content: 'ok' }])).toBe('\ufeff中文\nok\nx\n');
+  });
+
+  it('normalizes line-range input and preserves its existing terminal newline convention', () => {
+    const source = new SourceText('a\r\nb\r\nc');
+    expect(source.replace([source.lineEdit({ start_line: 2, end_line: 2 }, 'B1\r\nB2')]))
+      .toBe('a\nB1\nB2\nc');
+    expect(source.replace([source.lineEdit({ start_line: 3, end_line: 3 }, 'C')])).toBe('a\nb\nC');
+    expect(source.replace([source.lineEdit({ start_line: 3, end_line: 3 }, 'C\r\n')])).toBe('a\nb\nC\n');
   });
 
   it('rejects invalid ranges and preserves original coordinates for a whole batch', () => {
@@ -32,6 +41,7 @@ describe('raw source indexing', () => {
 
   it('does not collapse distinct lone surrogates into one revision', () => {
     expect(new SourceText('\ud800').revision).not.toBe(new SourceText('\ud801').revision);
+    expect(new SourceText('x\n').code).toBe(new SourceText('x\r\n').code);
     expect(new SourceText('x\n').revision).not.toBe(new SourceText('x\r\n').revision);
     expect(new SourceText('').lineCount).toBe(1);
   });

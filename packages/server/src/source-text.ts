@@ -23,17 +23,24 @@ export interface SourceEdit {
   content: string;
 }
 
-/** Offsets are UTF-16 units. Source is never newline-normalized. */
+export function normalizeLineBreaks(text: string) {
+  return text.replace(/\r\n?/g, '\n');
+}
+
+/** Offsets refer to LF-normalized UTF-16 text; the revision identifies the raw installed input. */
 export class SourceText {
+  readonly code: string;
   readonly revision: string;
   readonly starts: number[] = [0];
   readonly ends: number[] = [];
 
-  constructor(readonly code: string) {
+  constructor(code: string) {
     if (code.length > MAX_SOURCE_LENGTH) invalid(`Source exceeds ${MAX_SOURCE_LENGTH} UTF-16 units.`);
-    // Hash UTF-16, not lossy UTF-8, so lone surrogates remain distinguishable.
+    // Keep the raw-source witness: normalization must not hide concurrent newline-only changes.
     this.revision = createHash('sha256').update(code, 'utf16le').digest('hex');
-    const newline = /\r?\n/g;
+    code = normalizeLineBreaks(code);
+    this.code = code;
+    const newline = /\n/g;
     let match: RegExpExecArray | null;
     while ((match = newline.exec(code))) {
       this.ends.push(match.index);
@@ -62,9 +69,8 @@ export class SourceText {
   lineEdit(range: LineRange, content: string): SourceEdit {
     const { start, end } = this.interval(range);
     const old = this.code.slice(start, end);
-    const eol = old.includes('\r\n') ? '\r\n' : '\n';
-    let replacement = content.replace(/\r\n/g, '\n').replace(/\n/g, eol);
-    if (replacement && old.endsWith('\n') && !replacement.endsWith('\n')) replacement += eol;
+    let replacement = normalizeLineBreaks(content);
+    if (replacement && old.endsWith('\n') && !replacement.endsWith('\n')) replacement += '\n';
     return { start, end, content: replacement };
   }
 
